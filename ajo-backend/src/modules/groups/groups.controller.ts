@@ -172,7 +172,7 @@ groupsRouter.post('/:id/invite', async (req, res) => {
       result.invalid.push(raw);
       continue;
     }
-    const user = await prisma.user.findUnique({ where: { phoneNumber: phone } });
+    const user = await prisma.user.findFirst({ where: { phoneNumber: phone } });
     if (user) {
       await assertPilotLimits({ groupId });
       await prisma.groupMember.upsert({

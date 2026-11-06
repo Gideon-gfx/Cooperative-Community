@@ -175,7 +175,8 @@ enum FoodPaymentKind {
 
 model User {
   id                String       @id @default(auto()) @map("_id") @db.ObjectId
-  phoneNumber       String?      @unique
+  // Uniqueness is enforced by a partial native MongoDB index; optional @unique rejects multiple null values.
+  phoneNumber       String?
   email             String?
   fullName          String
   role              UserRole     @default(MEMBER)
@@ -222,6 +223,8 @@ model User {
   ccgbVotes          FoodPollVote[]
   ccgbSupplier       CcgbSupplier?
   transportJobs      FoodPool[]            @relation("PoolDriver")
+
+  @@index([phoneNumber])
 }
 
 model PushToken {

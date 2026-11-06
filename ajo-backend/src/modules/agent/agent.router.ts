@@ -34,7 +34,7 @@ agentRouter.post('/members', async (req, res) => {
   const phone = normalizePhone(b.phoneNumber, group.country);
   if (!phone) throw new HttpError(400, `Invalid ${COUNTRIES[group.country]?.name ?? ''} phone number`);
 
-  let user = await prisma.user.findUnique({ where: { phoneNumber: phone } });
+  let user = await prisma.user.findFirst({ where: { phoneNumber: phone } });
   let created = false;
   if (!user) {
     const pin = randomPin();
