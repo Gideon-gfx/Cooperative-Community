@@ -10,7 +10,7 @@ import { COUNTRIES, normalizePhone } from '../../lib/phone';
 import { safeSms } from '../../lib/notify';
 import { sendSms } from '../../services/termii.service';
 import { sendEmail } from '../../lib/mailer';
-import { passwordResetEmail, welcomeEmail } from '../../lib/email-template';
+import { passwordResetEmail, pinChangeEmail, welcomeEmail } from '../../lib/email-template';
 import { audit, auditNative } from '../../lib/audit';
 import { hashPassword, hashPin, isValidPin, verifyPassword, verifyPin } from '../../lib/security';
 import { createEmailUser, findUserByEmail, findUserById, findUserByPhone, findUserIdByReferralCode, getReferralSummaryNative, markWelcomeEmailSentNative, setReferralCodeIfMissingNative, updateUserById } from '../../lib/mongo-users';
@@ -272,6 +272,62 @@ authRouter.post('/set-pin', authenticate, async (req, res) => {
   if (user.pinHash && !user.pinMustChange) await verifyPin(user.id, currentPin);
   await prisma.user.update({ where: { id: user.id }, data: { pinHash: hashPin(pin), pinMustChange: false, pinFailedCount: 0, pinLockedUntil: null } });
   await audit(user.id, 'PIN_SET', 'User', user.id);
+  res.json({ success: true });
+});
+
+authRouter.post('/request-pin-change', authenticate, async (req, res) => {
+  const user = await findUserById(req.user!.id);
+  if (!user?.email) throw new HttpError(409, 'Add an email address to your account before setting or changing your PIN.');
+
+  const existing = await prisma.pinChangeCode.findUnique({ where: { userId: user.id } });
+  if (existing && Date.now() - existing.createdAt.getTime() < OTP_RESEND_MS) {
+    throw new HttpError(429, 'Please wait a minute before requesting another PIN code.');
+  }
+  const code = crypto.randomInt(0, 1_000_000).toString().padStart(6, '0');
+  const codeHash = crypto.createHash('sha256').update(`pin-change:${user.id}:${code}:${config.jwtSecret}`).digest('hex');
+  await prisma.pinChangeCode.upsert({
+    where: { userId: user.id },
+    create: { userId: user.id, codeHash, expiresAt: new Date(Date.now() + OTP_TTL_MS), attempts: 0 },
+    update: { codeHash, expiresAt: new Date(Date.now() + OTP_TTL_MS), attempts: 0, createdAt: new Date() },
+  });
+  const email = pinChangeEmail(code);
+  const sent = await sendEmail(user.email, email.subject, email.text, email.html);
+  if (!sent) {
+    await prisma.pinChangeCode.deleteMany({ where: { userId: user.id, codeHash } });
+    throw new HttpError(503, 'We could not send the email right now. Please try again later.');
+  }
+  await auditNative(user.id, 'PIN_CHANGE_CODE_REQUESTED', 'User', user.id);
+  res.json({ success: true, email: user.email });
+});
+
+authRouter.post('/change-pin', authenticate, async (req, res) => {
+  const body = z.object({ code: z.string().regex(/^\d{6}$/), newPin: z.string() }).parse(req.body);
+  if (!isValidPin(body.newPin)) throw new HttpError(400, 'PIN must be exactly 4 digits');
+  if (/^(\d)\1{3}$/.test(body.newPin) || body.newPin === '1234' || body.newPin === '0123') throw new HttpError(400, 'Choose a PIN that is harder to guess');
+
+  const user = await findUserById(req.user!.id);
+  if (!user) throw new HttpError(404, 'User not found');
+  const entry = await prisma.pinChangeCode.findUnique({ where: { userId: user.id } });
+  if (!entry || entry.expiresAt < new Date() || entry.attempts >= MAX_OTP_ATTEMPTS) throw new HttpError(400, 'Invalid or expired code');
+  const supplied = crypto.createHash('sha256').update(`pin-change:${user.id}:${body.code}:${config.jwtSecret}`).digest('hex');
+  const expectedBuffer = Buffer.from(entry.codeHash);
+  const suppliedBuffer = Buffer.from(supplied);
+  if (expectedBuffer.length !== suppliedBuffer.length || !crypto.timingSafeEqual(expectedBuffer, suppliedBuffer)) {
+    await prisma.pinChangeCode.updateMany({ where: { id: entry.id, attempts: { lt: MAX_OTP_ATTEMPTS } }, data: { attempts: { increment: 1 } } });
+    throw new HttpError(400, 'Invalid or expired code');
+  }
+
+  await prisma.$transaction(async (db) => {
+    const consumed = await db.pinChangeCode.deleteMany({
+      where: { id: entry.id, codeHash: supplied, expiresAt: { gte: new Date() }, attempts: { lt: MAX_OTP_ATTEMPTS } },
+    });
+    if (consumed.count !== 1) throw new HttpError(400, 'Invalid or expired code');
+    await db.user.update({
+      where: { id: user.id },
+      data: { pinHash: hashPin(body.newPin), pinMustChange: false, pinFailedCount: 0, pinLockedUntil: null },
+    });
+  });
+  await auditNative(user.id, 'PIN_CHANGED', 'User', user.id);
   res.json({ success: true });
 });
 

@@ -5,13 +5,11 @@ const num = (v: string | undefined, d: number) => (v !== undefined && v !== '' ?
 export const config = {
   port: num(process.env.PORT, 4000),
   jwtSecret: process.env.JWT_SECRET || 'dev-secret-change-me',
-  // Optional: only used if the Monnify extension is switched back on (the platform is a facilitator for now).
-  monnify: {
-    apiKey: process.env.MONNIFY_API_KEY || '',
-    clientSecret: process.env.MONNIFY_CLIENT_SECRET || '',
-    baseUrl: process.env.MONNIFY_BASE_URL || 'https://sandbox.monnify.com',
-    contractCode: process.env.MONNIFY_CONTRACT_CODE || '',
-    sourceAccount: process.env.MONNIFY_SOURCE_ACCOUNT || '',
+  // Paystack collects and transfers from the merchant balance; its balance is not a segregated escrow account.
+  paystack: {
+    secretKey: process.env.PAYSTACK_SECRET_KEY || '',
+    baseUrl: (process.env.PAYSTACK_BASE_URL || 'https://api.paystack.co').replace(/\/$/, ''),
+    callbackUrl: (process.env.PAYSTACK_CALLBACK_URL || (process.env.PUBLIC_BASE_URL ? `${process.env.PUBLIC_BASE_URL.replace(/\/$/, '')}/api/payments/callback/paystack` : '')).replace(/\/$/, ''),
   },
   // LEDGER_ONLY: the app only records; members pay a named facilitator's own bank account.
   // PARTNER_ESCROW is reserved for a future licensed-partner provider and is not implemented.

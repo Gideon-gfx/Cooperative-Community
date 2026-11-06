@@ -8,7 +8,7 @@ import { HttpError } from '../../lib/errors';
 import { audit } from '../../lib/audit';
 import { koboToNaira } from '../../lib/kobo';
 import { safeSmsAndEmail } from '../../lib/notify';
-import * as monnify from '../../services/monnify.service';
+import * as paystack from '../../services/paystack.service';
 import { computeWaterfall } from '../payments/fee-engine';
 import { commissionBpFor } from '../payments/platform-config';
 import { annualFromMonthly, DAY_MS, daysUntil, divergence, escalationLevelFor, nextReminder, periodEndFor, previousMonth } from './billing.logic';
@@ -82,7 +82,7 @@ export async function seedPlanPricesNative(): Promise<number> {
 async function checkoutFor(ref: string, amountKobo: bigint, userId: string, description: string): Promise<{ checkoutUrl: string; transactionReference: string }> {
   const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
   try {
-    return await monnify.initializeTransaction(Number(koboToNaira(amountKobo)), user.fullName, payerEmail(userId), ref, { purpose: description });
+    return await paystack.initializeTransaction(amountKobo, user.fullName, payerEmail(userId), ref, { purpose: description });
   } catch (e) {
     throw new HttpError(502, 'The payment service could not start this payment. Please try again.');
   }
@@ -147,7 +147,7 @@ async function applySubscriptionPayment(invoice: SubscriptionInvoice, transactio
 
 export type BillingOutcome = 'RECORDED' | 'DUPLICATE' | 'UNKNOWN' | 'NOT_PAID' | 'AMOUNT_MISMATCH';
 
-/** Called by the Monnify webhook (and reconciliation) for subscription (CCS-) and commission (CCC-) references. Idempotent. */
+/** Called by the Paystack webhook, browser callback and reconciliation for invoice references. Idempotent. */
 export async function recordBillingPayment(paymentReference: string, transactionReference: string): Promise<BillingOutcome> {
   const sInv = await prisma.subscriptionInvoice.findUnique({ where: { paymentReference } });
   const cInv = sInv ? null : await prisma.commissionInvoice.findUnique({ where: { paymentReference } });
@@ -156,11 +156,12 @@ export async function recordBillingPayment(paymentReference: string, transaction
   if (inv.status === 'PAID') return 'DUPLICATE';
   if (inv.status !== 'PENDING') return 'UNKNOWN';
 
-  const live = await monnify.verifyTransaction(transactionReference);
-  if (String(live.paymentStatus).toUpperCase() !== 'PAID') return 'NOT_PAID';
-  if (BigInt(Math.round(Number(live.amountPaid) * 100)) < inv.amountKobo) {
+  if (transactionReference !== paymentReference) return 'UNKNOWN';
+  const live = await paystack.verifyTransaction(paymentReference);
+  if (String(live.status).toLowerCase() !== 'success') return 'NOT_PAID';
+  if (live.reference !== paymentReference || live.currency !== 'NGN' || BigInt(live.amount) !== inv.amountKobo) {
     const admins = await prisma.user.findMany({ where: { role: 'ADMIN' } });
-    const message = `ÀJỌ alert: invoice payment ${paymentReference} was less than the amount due. Please review.`;
+    const message = `ÀJỌ alert: invoice payment ${paymentReference} had an unexpected amount, reference or currency. Please review.`;
     for (const a of admins) await safeSmsAndEmail(a.phoneNumber, a.email, 'Billing payment needs review', message);
     return 'AMOUNT_MISMATCH';
   }

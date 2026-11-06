@@ -1,24 +1,24 @@
 import cron from 'node-cron';
 import { prisma } from '../../lib/prisma';
 import { safeSms } from '../../lib/notify';
-import { disbursementStatus } from '../../services/monnify.service';
-import { MonnifyEscrowProvider } from './monnify-escrow.provider';
+import { disbursementStatus } from '../../services/paystack.service';
+import { PaystackEscrowProvider } from './paystack-escrow.provider';
 import { evaluateDowngrade } from './custody.service';
 
 const MIN = 60 * 1000;
 
 /**
- * Daily reconciliation of Monnify against the ledger. Webhooks can be lost, so anything Monnify says is paid but we
+ * Daily reconciliation of Paystack against the ledger. Webhooks can be lost, so anything Paystack says is paid but we
  * have not recorded is recorded now (the same idempotent path the webhook uses), stuck disbursements are settled, and
  * any remaining difference is reported to the admins instead of being silently fixed.
  */
 export async function reconcileEscrow(now = new Date()) {
-  const escrow = new MonnifyEscrowProvider();
+  const escrow = new PaystackEscrowProvider();
   const cutoff = new Date(now.getTime() - 30 * MIN);
   let recorded = 0;
   let settled = 0;
 
-  const open = await prisma.providerTransaction.findMany({ where: { kind: 'COLLECT', status: 'INITIATED', transactionReference: { not: null }, createdAt: { lt: cutoff } }, take: 500 });
+  const open = await prisma.providerTransaction.findMany({ where: { provider: 'PAYSTACK', kind: 'COLLECT', status: 'INITIATED', transactionReference: { not: null }, createdAt: { lt: cutoff } }, take: 500 });
   for (const t of open) {
     try {
       if ((await escrow.recordCollected(t.paymentReference, t.transactionReference!)) === 'RECORDED') recorded++;
@@ -27,7 +27,7 @@ export async function reconcileEscrow(now = new Date()) {
     }
   }
 
-  const stuck = await prisma.providerTransaction.findMany({ where: { kind: 'DISBURSE', status: 'DISBURSING', updatedAt: { lt: cutoff } }, take: 500 });
+  const stuck = await prisma.providerTransaction.findMany({ where: { provider: 'PAYSTACK', kind: 'DISBURSE', status: 'DISBURSING', updatedAt: { lt: cutoff } }, take: 500 });
   for (const t of stuck) {
     try {
       const state = await disbursementStatus(t.paymentReference);
@@ -40,20 +40,20 @@ export async function reconcileEscrow(now = new Date()) {
   }
 
   // Differences we cannot explain: a paid transaction with no ledger entry, or a ledger contribution with no paid transaction.
-  const paidNoEntry = await prisma.providerTransaction.count({ where: { kind: 'COLLECT', status: 'PAID', fundsEntryId: null } });
+  const paidNoEntry = await prisma.providerTransaction.count({ where: { provider: 'PAYSTACK', kind: 'COLLECT', status: 'PAID', fundsEntryId: null } });
   const entries = await prisma.fundsEntry.findMany({ where: { fundsMode: 'ESCROW', type: 'CONTRIBUTION', status: 'CONFIRMED' }, select: { id: true } });
-  const linked = await prisma.providerTransaction.count({ where: { kind: 'COLLECT', status: 'PAID', fundsEntryId: { in: entries.map((e) => e.id) } } });
+  const linked = await prisma.providerTransaction.count({ where: { provider: 'PAYSTACK', kind: 'COLLECT', status: 'PAID', fundsEntryId: { in: entries.map((e) => e.id) } } });
   const entryNoTx = entries.length - linked;
   const mismatches = paidNoEntry + entryNoTx;
   if (mismatches > 0) {
     const admins = await prisma.user.findMany({ where: { role: 'ADMIN' } });
-    for (const a of admins) await safeSms(a.phoneNumber, `ÀJỌ alert: escrow reconciliation found ${mismatches} difference(s) between Monnify and the ledger. Please review.`);
+    for (const a of admins) await safeSms(a.phoneNumber, `ÀJỌ alert: escrow reconciliation found ${mismatches} difference(s) between Paystack and the ledger. Please review.`);
   }
   return { recorded, settled, mismatches };
 }
 
 export function startPaymentsCron() {
-  // 02:00 daily: reconcile Monnify with the ledger.
+  // 02:00 daily: reconcile Paystack with the ledger.
   cron.schedule('0 2 * * *', () => reconcileEscrow().catch(console.error));
   // 03:00 daily: schedule a one-tier drop for collectors whose clean record has slipped.
   cron.schedule('0 3 * * *', async () => {

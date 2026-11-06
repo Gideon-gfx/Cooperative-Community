@@ -326,4 +326,57 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     // a driver is not a group member, so they cannot read a group's pool
     expect((await call('GET', `/api/ajo/pools/${pool.id}`, driver.token)).status).toBe(403);
   });
+
+  it('sets a PIN only after email verification and runs the assistant approval/request workflow', async () => {
+    const applicant = await login('08077770001', 'Assistant Applicant');
+    const requester = await login('08077770002', 'Assistance Requester');
+    const otherMember = await login('08077770003', 'Other Member');
+    const jwt = require('jsonwebtoken');
+    const adminUser = await prisma.user.create({
+      data: { phoneNumber: '+2348077770004', fullName: 'Assistant Admin', role: 'ADMIN', isVerified: true },
+    });
+    const adminToken = jwt.sign({ userId: adminUser.id, role: 'ADMIN', phone: adminUser.phoneNumber }, 'test-secret');
+
+    expect((await call('POST', '/api/auth/change-pin', applicant.token, { code: '000000', newPin: '9876' })).status).toBe(400);
+    expect((await call('POST', '/api/auth/request-pin-change', applicant.token)).status).toBe(200);
+    const codeEmail = mails.filter((mail) => mail.to === 'test-08077770001@example.com').pop()?.text;
+    const code = codeEmail?.match(/code is (\d{6})/)?.[1];
+    expect(code).toBeDefined();
+    expect((await call('POST', '/api/auth/change-pin', applicant.token, { code: '000000', newPin: '9876' })).status).toBe(400);
+    expect((await call('POST', '/api/auth/change-pin', applicant.token, { code, newPin: '9876' })).status).toBe(200);
+    expect((await prisma.user.findUnique({ where: { id: applicant.user.id } })).pinHash).toBeTruthy();
+
+    const submission = await call('POST', '/api/financial-assistance/application', applicant.token, {
+      services: 'Help members understand savings schedules and use the ÀJỌ app.',
+      feeNaira: 1500,
+    });
+    expect(submission.status).toBe(201);
+    expect((await call('GET', '/api/financial-assistance/directory', requester.token)).json.assistants).toHaveLength(0);
+    expect((await call('GET', '/api/financial-assistance/admin/applications', requester.token)).status).toBe(403);
+
+    const pending = await call('GET', '/api/financial-assistance/admin/applications', adminToken);
+    const applicationId = pending.json.applications.find((entry: any) => entry.userId === applicant.user.id).id;
+    expect((await call('PATCH', `/api/financial-assistance/admin/applications/${applicationId}/review`, adminToken, { status: 'APPROVED' })).status).toBe(200);
+    expect((await call('PATCH', '/api/financial-assistance/me/rates', applicant.token, { feeNaira: 2000, feeDetails: 'Per session' })).status).toBe(200);
+
+    const assistants = (await call('GET', '/api/financial-assistance/directory', requester.token)).json.assistants;
+    const assistant = assistants.find((entry: any) => entry.userId === applicant.user.id);
+    expect(assistant).toMatchObject({ feeNaira: 2000, fullName: 'Assistant Applicant' });
+    const requested = await call('POST', '/api/financial-assistance/requests', requester.token, {
+      assistantProfileId: assistant.id,
+      message: 'Please help me understand how to use the savings schedule.',
+    });
+    expect(requested.status).toBe(201);
+    const requestId = requested.json.request.id;
+    expect((await call('GET', '/api/financial-assistance/requests', requester.token)).json.requests[0].assistantContact).toBeUndefined();
+    expect((await call('GET', '/api/financial-assistance/requests', applicant.token)).json.requests[0].otherPartyName).toBe('Assistance Requester');
+    expect((await call('PATCH', `/api/financial-assistance/requests/${requestId}/status`, requester.token, { status: 'ACCEPTED' })).status).toBe(403);
+    expect((await call('PATCH', `/api/financial-assistance/requests/${requestId}/status`, applicant.token, { status: 'ACCEPTED' })).status).toBe(200);
+    expect((await call('GET', '/api/financial-assistance/requests', requester.token)).json.requests[0].assistantContact).toMatchObject({
+      email: 'test-08077770001@example.com',
+      phoneNumber: '+2348077770001',
+    });
+    expect((await call('PATCH', `/api/financial-assistance/requests/${requestId}/status`, otherMember.token, { status: 'COMPLETED' })).status).toBe(403);
+    expect((await call('PATCH', `/api/financial-assistance/requests/${requestId}/status`, applicant.token, { status: 'COMPLETED' })).status).toBe(200);
+  });
 });

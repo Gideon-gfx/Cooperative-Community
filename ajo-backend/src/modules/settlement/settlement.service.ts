@@ -6,12 +6,12 @@ import { audit } from '../../lib/audit';
 import { koboToNaira, nairaToKobo } from '../../lib/kobo';
 import { safeSmsAndEmail } from '../../lib/notify';
 import { toCsv } from '../../services/ledger.service';
-import * as monnify from '../../services/monnify.service';
+import * as paystack from '../../services/paystack.service';
 import { graduationEligible } from '../apprenticeship/contracts.logic';
 import { loadForUser } from '../apprenticeship/contracts.service';
 import { daysUntil, nextReminder } from '../billing/billing.logic';
 import { deriveTotals, pendingOutKobo } from '../payments/funds-provider';
-import { MonnifyEscrowProvider } from '../payments/monnify-escrow.provider';
+import { PaystackEscrowProvider } from '../payments/paystack-escrow.provider';
 import { contribute } from '../payments/payments.service';
 import { nameSimilarity } from '../records/records.logic';
 import { boardMemberIdsFor, groupIdsOverseenBy, isBoardMemberFor } from '../trust/board';
@@ -185,7 +185,7 @@ export async function proposeDestination(user: Actor, releaseId: string, input: 
   if (input.kind !== 'GRADUATE' && (input.note ?? '').trim().length < 3) throw new HttpError(400, 'Say what this payment is for (the supplier or landlord, and why)');
   let accountName: string;
   try {
-    accountName = (await monnify.validateBankAccount(input.accountNumber, input.bankCode)).accountName;
+    accountName = (await paystack.validateBankAccount(input.accountNumber, input.bankCode)).accountName;
   } catch {
     throw new HttpError(422, 'The bank could not confirm that account. Check the number and the bank, and try again.');
   }
@@ -269,7 +269,7 @@ export async function executeRelease(releaseId: string, actorId: string) {
     const scope = { groupId: fund.groupId, purposeType: PURPOSE, purposeId: fund.id };
     const available = (await deriveTotals(scope)).balance - (await pendingOutKobo(scope));
     if (available <= 0n) throw new HttpError(409, 'There is no confirmed money left to release');
-    const entry = await new MonnifyEscrowProvider().release({
+    const entry = await new PaystackEscrowProvider().release({
       ...scope, actorId, recipientUserId: c.apprenticeId, amountKobo: available, note: r0.destinationNote ?? `Settlement Fund release to ${r0.destinationKind?.toLowerCase()}`,
       destination: { bankCode: r0.bankCode, accountNumber: r0.accountNumber, accountName: r0.accountName ?? undefined },
     });
@@ -297,7 +297,7 @@ export async function retryRelease(user: Actor, releaseId: string) {
 }
 
 /**
- * Called when Monnify reports the disbursement. Success completes the release, marks the fund RELEASED and graduates
+ * Called when Paystack reports the disbursement. Success completes the release, marks the fund RELEASED and graduates
  * the apprentice, once. Failure marks the release FAILED and leaves the money in the fund.
  */
 export async function onDisbursementSettled(entry: Pick<FundsEntry, 'id' | 'purposeId' | 'amountKobo'>, ok: boolean, reason?: string) {

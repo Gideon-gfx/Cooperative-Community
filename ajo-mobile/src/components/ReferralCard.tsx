@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { Alert, Text, View } from 'react-native';
+import { Alert, Text, View, type HostInstance } from 'react-native';
 import { captureRef } from 'react-native-view-shot';
 import * as Sharing from 'expo-sharing';
 import { useQuery } from '@tanstack/react-query';
@@ -16,7 +16,7 @@ export function ReferralCard() {
   const withLoader = useLoader();
   const [busy, setBusy] = useState(false);
   const [sharing, setSharing] = useState(false);
-  const shareCard = useRef<View>(null);
+  const shareCard = useRef<HostInstance>(null);
   const q = useQuery({ queryKey: ['referral'], queryFn: async () => (await api.get<{ code: string | null; referred: number }>('/auth/referral')).data });
   const code = q.data?.code;
 
@@ -30,7 +30,7 @@ export function ReferralCard() {
     if (!shareCard.current || !code) return;
     setSharing(true);
     try {
-      const uri = await captureRef(shareCard, { format: 'png', quality: 1 });
+      const uri = await captureRef(shareCard.current, { format: 'png', quality: 1 });
       if (!(await Sharing.isAvailableAsync())) throw new Error('Sharing is not available on this device');
       await Sharing.shareAsync(uri, { dialogTitle: t('ib_refShare'), mimeType: 'image/png', UTI: 'public.png' });
     } catch (error) {

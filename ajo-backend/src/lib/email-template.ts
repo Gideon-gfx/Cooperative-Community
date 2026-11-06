@@ -106,3 +106,20 @@ export function passwordResetEmail(code: string): { subject: string; text: strin
   });
   return { subject, text, html };
 }
+
+export function pinChangeEmail(code: string): { subject: string; text: string; html: string } {
+  const subject = 'Your ÀJỌ PIN change code';
+  const text = `Your ÀJỌ PIN change code is ${code}. It expires in 10 minutes.\n\nIf you did not request this code, you can ignore this email. Never share this code with anyone.\n\nNeed help? ${SUPPORT_EMAIL}`;
+  const html = renderBrandedEmail({
+    preheader: 'Use this one-time code to set or change your ÀJỌ PIN.',
+    title: 'Confirm your PIN change',
+    paragraphs: [
+      'Enter this one-time code in ÀJỌ to set or change your PIN. It expires in 10 minutes.',
+      'If you did not request this code, you can ignore this email. Never share it with anyone.',
+    ],
+    code,
+    actionLabel: 'Open ÀJỌ',
+    actionUrl: SITE_URL,
+  });
+  return { subject, text, html };
+}

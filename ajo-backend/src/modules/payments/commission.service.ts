@@ -6,7 +6,7 @@ import { getFundsProvider } from './funds-provider';
 
 /**
  * Commission lifecycle for escrow contributions.
- *   PENDING  - taken when the contribution is confirmed (see MonnifyEscrowProvider.recordCollected)
+ *   PENDING  - taken when the contribution is confirmed (see PaystackEscrowProvider.recordCollected)
  *   EARNED   - only when the cycle/pool completes successfully
  *   REFUNDED - the pool was dissolved: every contribution is refunded in FULL, commission included
  */

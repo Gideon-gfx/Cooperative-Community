@@ -9,7 +9,7 @@ import { round2 } from '../../lib/money';
 import { authenticate, roleGuard } from '../../middleware/auth.middleware';
 import { remainingToPay } from './ajo.logic';
 import {
-  acceptRules, addManualEntry, confirmReceipt, createAjoPool, decideSwap, exportPoolCsv, poolLedger, recordPayment, recordPayout,
+  acceptRules, addManualEntry, confirmReceipt, createAjoPool, decideSwap, exportPoolCsv, poolLedger, recordPaystackPayment, recordPayment, recordPayout,
   rejectPayment, requestSwap, respondSwap, verifyContribution,
 } from './ajo.service';
 import { attestFunds } from '../../services/ledger.service';
@@ -137,7 +137,11 @@ ajoRouter.get('/pools/:id', async (req, res) => {
     schedule: await scheduleView(pool.id),
     myContributions: mine.map((c) => {
       const pending = c.payments.filter((p) => p.status === 'PENDING').reduce((s, p) => s + p.amount, 0);
-      return { id: c.id, scheduleId: c.scheduleId, amount: c.amount, paidAmount: c.paidAmount, pendingAmount: round2(pending), remaining: remainingToPay(c.amount, c.paidAmount, pending), status: c.status, dueAt: c.dueAt, fineAmount: c.fineAmount };
+      return {
+        id: c.id, scheduleId: c.scheduleId, amount: c.amount, paidAmount: c.paidAmount, pendingAmount: round2(pending),
+        remaining: remainingToPay(c.amount, c.paidAmount, pending), status: c.status, dueAt: c.dueAt, fineAmount: c.fineAmount,
+        payments: c.payments.filter((p) => p.method === 'PAYSTACK' && p.status === 'PENDING').map((p) => ({ id: p.id, amount: p.amount, checkoutUrl: p.checkoutUrl })),
+      };
     }),
     rulesAccepted: !!accepted,
     guarantees: guarantee.length,
@@ -188,6 +192,11 @@ const recordBody = z.object({
 ajoRouter.post('/contributions/record', async (req, res) => {
   const b = recordBody.parse(req.body);
   res.status(201).json(await recordPayment(req.user!, b));
+});
+
+ajoRouter.post('/contributions/checkout', async (req, res) => {
+  const b = z.object({ contributionId: objectId, amount: z.number().positive().optional() }).parse(req.body);
+  res.status(201).json(await recordPaystackPayment(req.user!, b));
 });
 
 /** Collector records a payment for a member (cash handed over, or an assisted account), or covers their share. */

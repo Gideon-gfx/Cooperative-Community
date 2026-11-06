@@ -14,7 +14,7 @@ const mockEnforce = jest.fn();
 jest.mock('../modules/consent/consent.service', () => ({ hasSigned: (...a: unknown[]) => mockHasSigned(...a), enforceCustodyConsentAtCycleStart: (...a: unknown[]) => mockEnforce(...a) }));
 
 import { Prisma } from '@prisma/client';
-import { decisions, launchGates, tierConfig } from '../config/decisions';
+import { assertGateOpen, decisions, isPaystackTestMode, launchGates, tierConfig } from '../config/decisions';
 import {
   applyPendingFundsMode, applyPendingTier, approveTier, assertCustodyContribution, assertEscrowOnly, assertPilotLimits, cleanRecord, eligibleTier,
   evaluateDowngrade, requestFundsMode, StubKycProvider, verifyCollectorIdentity,
@@ -44,8 +44,41 @@ describe('tier table (decisions)', () => {
     expect(tierConfig(3)).toMatchObject({ maxPerGroupKobo: N(5_000_000), maxPerCollectorKobo: N(10_000_000), minCleanCycles: 4, needsEntityDocs: true, entityAccountOnly: true });
   });
   it('gates default closed and biometric KYC is never open', () => {
-    const gates = Object.fromEntries(launchGates().map((g) => [g.name, g.open]));
-    expect(gates).toEqual({ MONNIFY_POOLING_APPROVED: false, CONSENT_DOCS_APPROVED: false, BILLING_ENFORCED: false, BIOMETRIC_KYC_ENABLED: false });
+    const previousFlag = process.env.PAYSTACK_TEST_MODE;
+    process.env.PAYSTACK_TEST_MODE = 'false';
+    try {
+      const gates = Object.fromEntries(launchGates().map((g) => [g.name, g.open]));
+      expect(gates).toEqual({ PAYSTACK_POOLING_APPROVED: false, PAYSTACK_TEST_MODE: false, CONSENT_DOCS_APPROVED: false, BILLING_ENFORCED: false, BIOMETRIC_KYC_ENABLED: false });
+    } finally {
+      if (previousFlag === undefined) delete process.env.PAYSTACK_TEST_MODE;
+      else process.env.PAYSTACK_TEST_MODE = previousFlag;
+    }
+  });
+  it('only enables production test mode with an explicit flag and Paystack test secret', () => {
+    const previousFlag = process.env.PAYSTACK_TEST_MODE;
+    const previousKey = process.env.PAYSTACK_SECRET_KEY;
+    const previousNodeEnv = process.env.NODE_ENV;
+    try {
+      process.env.PAYSTACK_TEST_MODE = 'true';
+      process.env.PAYSTACK_SECRET_KEY = 'sk_test_demo';
+      process.env.NODE_ENV = 'production';
+      expect(isPaystackTestMode()).toBe(true);
+      expect(() => assertGateOpen('PAYSTACK_POOLING_APPROVED')).not.toThrow();
+      process.env.PAYSTACK_SECRET_KEY = 'sk_live_demo';
+      expect(isPaystackTestMode()).toBe(false);
+      expect(() => assertGateOpen('PAYSTACK_POOLING_APPROVED')).toThrow('PAYSTACK_POOLING_APPROVED');
+      process.env.PAYSTACK_SECRET_KEY = 'sk_test_demo';
+      process.env.PAYSTACK_TEST_MODE = 'false';
+      expect(isPaystackTestMode()).toBe(false);
+      expect(() => assertGateOpen('PAYSTACK_POOLING_APPROVED')).toThrow('PAYSTACK_POOLING_APPROVED');
+    } finally {
+      if (previousFlag === undefined) delete process.env.PAYSTACK_TEST_MODE;
+      else process.env.PAYSTACK_TEST_MODE = previousFlag;
+      if (previousKey === undefined) delete process.env.PAYSTACK_SECRET_KEY;
+      else process.env.PAYSTACK_SECRET_KEY = previousKey;
+      if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = previousNodeEnv;
+    }
   });
   it('defaults: 5% commission, 0% on settlement funds, platform bears gateway fees, 5-group / 30-member pilot', () => {
     expect(decisions.defaultPlatformCommissionBp).toBe(500);

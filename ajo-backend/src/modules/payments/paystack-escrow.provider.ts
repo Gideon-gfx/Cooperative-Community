@@ -6,7 +6,7 @@ import { HttpError } from '../../lib/errors';
 import { audit } from '../../lib/audit';
 import { koboToNaira } from '../../lib/kobo';
 import { safeSms } from '../../lib/notify';
-import * as monnify from '../../services/monnify.service';
+import * as paystack from '../../services/paystack.service';
 import { computeWaterfall } from './fee-engine';
 import { AdjustmentInput, CollectInput, CollectResult, deriveTotals, entryRef, FundsFilter, FundsProvider, pendingOutKobo, RefundInput, ReleaseInput, Totals } from './funds-provider';
 import { commissionBpFor } from './platform-config';
@@ -17,10 +17,10 @@ const payerEmail = (userId: string) => `payer+${userId}@cc-ajo.app`;
 export type CollectOutcome = 'RECORDED' | 'DUPLICATE' | 'UNKNOWN' | 'NOT_PAID' | 'AMOUNT_MISMATCH';
 
 /**
- * ESCROW: Monnify collects the contribution, the app tracks it in the ledger, and money only leaves by a Monnify
- * disbursement after the approvals the caller requires. Production use is gated until Monnify confirms pooled funds.
+ * The app tracks contributions in its ledger and transfers funds after the required approvals. Paystack processes
+ * payments into the merchant balance; that balance is not a segregated escrow account.
  */
-export class MonnifyEscrowProvider implements FundsProvider {
+export class PaystackEscrowProvider implements FundsProvider {
   readonly mode = 'ESCROW' as const;
 
   totals(filter: FundsFilter): Promise<Totals> {
@@ -28,15 +28,15 @@ export class MonnifyEscrowProvider implements FundsProvider {
   }
 
   async collect(i: CollectInput): Promise<CollectResult> {
-    assertGateOpen('MONNIFY_POOLING_APPROVED');
+    assertGateOpen('PAYSTACK_POOLING_APPROVED');
     if (i.amountKobo <= 0n) throw new HttpError(400, 'Amount must be greater than zero');
     const charge = i.chargeKobo ?? i.amountKobo;
     const paymentReference = newRef('CCA');
     await prisma.providerTransaction.create({
-      data: { kind: 'COLLECT', paymentReference, groupId: i.groupId, purposeType: i.purposeType, purposeId: i.purposeId, payerUserId: i.payerUserId, amountKobo: i.amountKobo, fundsEntryId: null },
+      data: { provider: 'PAYSTACK', kind: 'COLLECT', paymentReference, groupId: i.groupId, purposeType: i.purposeType, purposeId: i.purposeId, payerUserId: i.payerUserId, amountKobo: i.amountKobo, chargeAmountKobo: charge, fundsEntryId: null },
     });
     try {
-      const init = await monnify.initializeTransaction(Number(koboToNaira(charge)), i.payerName ?? 'CC-ÀJỌ member', payerEmail(i.payerUserId), paymentReference, { purpose: i.purposeType, purposeId: i.purposeId, groupId: i.groupId });
+      const init = await paystack.initializeTransaction(charge, i.payerName ?? 'CC-ÀJỌ member', payerEmail(i.payerUserId), paymentReference, { purpose: i.purposeType, purposeId: i.purposeId, groupId: i.groupId });
       await prisma.providerTransaction.update({ where: { paymentReference }, data: { checkoutUrl: init.checkoutUrl, transactionReference: init.transactionReference } });
       return { kind: 'CHECKOUT', checkoutUrl: init.checkoutUrl, paymentReference };
     } catch (e) {
@@ -46,22 +46,23 @@ export class MonnifyEscrowProvider implements FundsProvider {
   }
 
   /**
-   * The ONE place a Monnify payment becomes a ledger entry. Called by the webhook and by the reconciliation job, so it
-   * must be safe to call twice: the PENDING→PAID status guard means a payment is only ever recorded once. The amount and
-   * status are re-checked with Monnify directly, never trusted from the webhook body alone.
+   * The ONE place a Paystack payment becomes a ledger entry. Called by the webhook and by the reconciliation job, so it
+   * must be safe to call twice: the INITIATED→PAID status guard means a payment is only ever recorded once. The amount,
+   * reference, currency and status are re-checked with Paystack directly, never trusted from the webhook body alone.
    */
   async recordCollected(paymentReference: string, transactionReference: string): Promise<CollectOutcome> {
     const tx = await prisma.providerTransaction.findUnique({ where: { paymentReference } });
     if (!tx || tx.kind !== 'COLLECT') return 'UNKNOWN';
     if (tx.status === 'PAID') return 'DUPLICATE';
 
-    const live = await monnify.verifyTransaction(transactionReference);
-    if (String(live.paymentStatus).toUpperCase() !== 'PAID') return 'NOT_PAID';
-    const paidKobo = BigInt(Math.round(Number(live.amountPaid) * 100));
-    // Compare with what we asked for (the charge may include a payer-borne gateway fee, so we accept >= contribution).
-    if (paidKobo < tx.amountKobo) {
-      await prisma.providerTransaction.update({ where: { id: tx.id }, data: { status: 'FAILED', lastError: `AMOUNT_MISMATCH paid ${paidKobo} < ${tx.amountKobo}`, transactionReference } });
-      await this.alertAdmins(`a Monnify payment ${paymentReference} was for less than the contribution. Please review it.`);
+    if (transactionReference !== paymentReference) return 'UNKNOWN';
+    const live = await paystack.verifyTransaction(paymentReference);
+    if (String(live.status).toLowerCase() !== 'success') return 'NOT_PAID';
+    const paidKobo = BigInt(live.amount);
+    const expectedKobo = tx.chargeAmountKobo ?? tx.amountKobo;
+    if (live.reference !== paymentReference || live.currency !== 'NGN' || paidKobo !== expectedKobo) {
+      await prisma.providerTransaction.update({ where: { id: tx.id }, data: { status: 'FAILED', lastError: `AMOUNT_MISMATCH paid ${paidKobo}, expected ${expectedKobo}`, transactionReference } });
+      await this.alertAdmins(`a Paystack payment ${paymentReference} had an unexpected amount, reference or currency. Please review it.`);
       return 'AMOUNT_MISMATCH';
     }
 
@@ -121,7 +122,7 @@ export class MonnifyEscrowProvider implements FundsProvider {
   }
 
   async release(i: ReleaseInput): Promise<FundsEntry> {
-    assertGateOpen('MONNIFY_POOLING_APPROVED');
+    assertGateOpen('PAYSTACK_POOLING_APPROVED');
     if (i.amountKobo <= 0n) throw new HttpError(400, 'Amount must be greater than zero');
     if (!i.destination) throw new HttpError(400, 'A verified destination account is required');
     const scope = { groupId: i.groupId, purposeType: i.purposeType, purposeId: i.purposeId };
@@ -132,7 +133,7 @@ export class MonnifyEscrowProvider implements FundsProvider {
   }
 
   async refund(i: RefundInput): Promise<FundsEntry> {
-    assertGateOpen('MONNIFY_POOLING_APPROVED');
+    assertGateOpen('PAYSTACK_POOLING_APPROVED');
     const original = await prisma.fundsEntry.findUnique({ where: { id: i.entryId } });
     if (!original || original.type !== 'CONTRIBUTION' || original.fundsMode !== 'ESCROW' || original.status !== 'CONFIRMED') throw new HttpError(409, 'Only a confirmed escrow contribution can be refunded');
     const already = await prisma.fundsEntry.findFirst({ where: { type: 'REFUND', relatedEntryId: original.id, status: { in: ['DECLARED', 'CONFIRMED'] } } });
@@ -148,10 +149,10 @@ export class MonnifyEscrowProvider implements FundsProvider {
 
   private async disburse(d: {
     type: 'RELEASE' | 'REFUND'; groupId: string; purposeType: FundsEntry['purposeType']; purposeId: string; actorId: string; payeeUserId: string; amountKobo: bigint;
-    destination: { bankCode: string; accountNumber: string }; note?: string; relatedEntryId?: string;
+    destination: { bankCode: string; accountNumber: string; accountName?: string }; note?: string; relatedEntryId?: string;
   }): Promise<FundsEntry> {
     const paymentReference = newRef(d.type === 'REFUND' ? 'CCF' : 'CCR');
-    // DECLARED until Monnify says the money left. Counted as "pending out" so it cannot be double-spent meanwhile.
+    // DECLARED until Paystack says the money left. Counted as "pending out" so it cannot be double-spent meanwhile.
     const entry = await prisma.fundsEntry.create({
       data: {
         groupId: d.groupId, fundsMode: 'ESCROW', type: d.type, purposeType: d.purposeType, purposeId: d.purposeId, payerUserId: d.actorId, counterpartyUserId: d.payeeUserId,
@@ -159,15 +160,15 @@ export class MonnifyEscrowProvider implements FundsProvider {
       },
     });
     await prisma.providerTransaction.create({
-      data: { kind: 'DISBURSE', paymentReference, groupId: d.groupId, purposeType: d.purposeType, purposeId: d.purposeId, payerUserId: d.actorId, payeeUserId: d.payeeUserId, amountKobo: d.amountKobo, status: 'DISBURSING', fundsEntryId: entry.id },
+      data: { provider: 'PAYSTACK', kind: 'DISBURSE', paymentReference, groupId: d.groupId, purposeType: d.purposeType, purposeId: d.purposeId, payerUserId: d.actorId, payeeUserId: d.payeeUserId, amountKobo: d.amountKobo, status: 'DISBURSING', fundsEntryId: entry.id },
     });
     await audit(d.actorId, d.type === 'REFUND' ? 'ESCROW_REFUND_STARTED' : 'ESCROW_RELEASE_STARTED', 'FundsEntry', entry.id, { amountKobo: d.amountKobo.toString() });
 
-    const r = await monnify.initiateSingleTransfer({
+    const r = await paystack.initiateSingleTransfer({
       amountNaira: koboToNaira(d.amountKobo), reference: paymentReference, narration: `ÀJỌ ${d.type.toLowerCase()} ${entryRef(entry.id)}`,
-      bankCode: d.destination.bankCode, accountNumber: d.destination.accountNumber,
+      bankCode: d.destination.bankCode, accountNumber: d.destination.accountNumber, accountName: d.destination.accountName,
     });
-    await prisma.providerTransaction.update({ where: { paymentReference }, data: { attempts: { increment: 1 }, lastError: r.state === 'FAILED' ? r.message?.slice(0, 300) : null } });
+    await prisma.providerTransaction.update({ where: { paymentReference }, data: { attempts: { increment: 1 }, lastError: r.state === 'FAILED' || r.state === 'PENDING' ? r.message?.slice(0, 300) : null } });
     if (r.state === 'SUCCESS') await this.finalizeDisbursement(paymentReference, true);
     else if (r.state === 'FAILED') await this.finalizeDisbursement(paymentReference, false, r.message);
     // PENDING: the disbursement webhook or the reconciliation job settles it.

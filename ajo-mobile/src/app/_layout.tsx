@@ -64,6 +64,7 @@ function Routes() {
         <Stack.Protected guard={!!user}>
           <Stack.Screen name="dashboard" options={{ headerShown: false }} />
           <Stack.Screen name="settings" options={{ title: t('settings') }} />
+          <Stack.Screen name="financial-assistance" options={{ title: 'Financial assistance' }} />
           <Stack.Screen name="collector" options={{ title: t('collectorTools') }} />
           <Stack.Screen name="disputes" options={{ title: t('disputes') }} />
           <Stack.Screen name="jobs" options={{ title: 'Delivery jobs' }} />

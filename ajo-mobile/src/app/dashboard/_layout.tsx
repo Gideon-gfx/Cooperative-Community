@@ -45,7 +45,7 @@ export default function DashboardTabs() {
             title: t.name === 'index' ? 'CC-ÀJỌ' : tr(t.key),
             ...(t.name === 'index' ? { headerTitle: () => <BrandTitle /> } : {}),
             // Filled burgundy icon on the open tab, outline in cocoa on the others.
-            tabBarIcon: ({ color, focused }) => <Ionicons name={focused ? t.icon : (`${t.icon}-outline` as typeof t.icon)} size={26} color={color} />,
+            tabBarIcon: ({ focused }) => <Ionicons name={focused ? t.icon : (`${t.icon}-outline` as typeof t.icon)} size={26} color={focused ? colors.zobo : colors.cocoa} />,
             tabBarLabel: ({ color }) => (
               <View style={{ alignItems: 'center' }}>
                 <Text style={{ color, fontFamily: fonts.bodyBold, fontSize: 13 }}>{tr(t.key)}</Text>

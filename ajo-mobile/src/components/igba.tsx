@@ -1,5 +1,5 @@
 import { forwardRef, useContext, useImperativeHandle, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type GestureResponderEvent, type HostInstance } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { captureRef } from 'react-native-view-shot';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -141,7 +141,7 @@ export const SignaturePad = forwardRef<SignaturePadHandle, { height?: number; on
   const { t } = useAuth();
   const [paths, setPaths] = useState<string[]>([]);
   const current = useRef('');
-  const box = useRef<View>(null);
+  const box = useRef<HostInstance>(null);
   const [live, setLive] = useState('');
   const set = (next: string[]) => { setPaths(next); onInk?.(next.length > 0); };
   const lock = useContext(ScrollLockContext);
@@ -157,7 +157,7 @@ export const SignaturePad = forwardRef<SignaturePadHandle, { height?: number; on
     clear: () => set([]),
     save: async () => {
       if (!box.current || paths.length === 0) return null;
-      const uri = await captureRef(box, { format: 'png', quality: 1 });
+      const uri = await captureRef(box.current, { format: 'png', quality: 1 });
       return uploadFile({ uri, name: `signature-${Date.now()}.png`, type: 'image/png' });
     },
   }), [paths]); // eslint-disable-line react-hooks/exhaustive-deps

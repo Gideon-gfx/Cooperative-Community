@@ -10,7 +10,7 @@ export interface AjoReceiptData {
   platformFee: number;
   collectorFee: number;
   netPayout: number;
-  monnifyRef: string;
+  payoutRef: string;
   payoutDate: Date;
   groupName: string;
 }
@@ -65,12 +65,12 @@ export function buildReceiptPdf(d: AjoReceiptData): Promise<Buffer> {
     doc.fontSize(30).text(money(d.netPayout), 50, y + 20);
     y += 80;
 
-    doc.fillColor(INK).font(REG).fontSize(11).text(`Payout reference: ${d.monnifyRef}`, 50, y);
-    doc.text(`Verify: ${d.monnifyRef}`, 50, y + 18);
+    doc.fillColor(INK).font(REG).fontSize(11).text(`Payout reference: ${d.payoutRef}`, 50, y);
+    doc.text(`Verify: ${d.payoutRef}`, 50, y + 18);
 
     doc.page.margins.bottom = 0; // draw the footer inside the bottom margin without triggering a page break
     doc.fillColor(GREEN).font(REG).fontSize(9)
-      .text(`Recorded on ÀJỌ | Ref: ${d.monnifyRef} | Funds are held and paid out by the group collector; ÀJỌ records and verifies.`, 50, doc.page.height - 60, { align: 'center', width: W - 100 });
+      .text(`Recorded on ÀJỌ | Ref: ${d.payoutRef} | Funds are held and paid out by the group collector; ÀJỌ records and verifies.`, 50, doc.page.height - 60, { align: 'center', width: W - 100 });
     doc.end();
   });
 }
@@ -78,5 +78,5 @@ export function buildReceiptPdf(d: AjoReceiptData): Promise<Buffer> {
 /** Generates the receipt PDF, stores it under uploads/ajo/receipts/ and returns its public URL. */
 export async function generateAjoReceipt(data: AjoReceiptData): Promise<string> {
   const pdf = await buildReceiptPdf(data);
-  return saveFile(pdf, 'ajo/receipts', 'pdf', `receipt-${data.monnifyRef}`);
+  return saveFile(pdf, 'ajo/receipts', 'pdf', `receipt-${data.payoutRef}`);
 }

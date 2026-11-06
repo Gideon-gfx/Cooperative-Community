@@ -12,18 +12,18 @@ const mockPrisma: Record<string, any> = {
   $transaction: (fn: (db: unknown) => unknown) => fn(mockPrisma),
 };
 const sms = jest.fn();
-const mockMonnify = { verifyTransaction: jest.fn(), initializeTransaction: jest.fn(), initiateSingleTransfer: jest.fn() };
+const mockPaystack = { verifyTransaction: jest.fn(), initializeTransaction: jest.fn(), initiateSingleTransfer: jest.fn() };
 jest.mock('../lib/prisma', () => ({ prisma: mockPrisma }));
 jest.mock('../lib/notify', () => ({ safeSms: (...a: unknown[]) => sms(...a), safeSmsAndEmail: (...a: unknown[]) => a[0] && sms(a[0], a[3]), naira: (n: unknown) => `₦${n}` }));
-jest.mock('../services/monnify.service', () => ({ ...jest.requireActual('../services/monnify.service'), ...mockMonnify }));
+jest.mock('../services/paystack.service', () => ({ ...jest.requireActual('../services/paystack.service'), ...mockPaystack }));
 
-import { verifyWebhookSignature } from '../services/monnify.service';
-import { MonnifyEscrowProvider } from '../modules/payments/monnify-escrow.provider';
+import { verifyWebhookSignature } from '../services/paystack.service';
+import { PaystackEscrowProvider } from '../modules/payments/paystack-escrow.provider';
 import { dissolvePurpose, earnCommission } from '../modules/payments/commission.service';
 
 const id = (c: string) => c.repeat(24);
 const GROUP = id('a'), PAYER = id('b'), POOL = id('c'), TX = id('d'), ENTRY = id('e'), ADMIN = id('f');
-const e = new MonnifyEscrowProvider();
+const e = new PaystackEscrowProvider();
 
 const tx = (over: Record<string, unknown> = {}) => ({ id: TX, kind: 'COLLECT', status: 'INITIATED', paymentReference: 'CCA-1', groupId: GROUP, purposeType: 'AJO', purposeId: POOL, payerUserId: PAYER, amountKobo: 1_000_000n, ...over });
 
@@ -35,13 +35,13 @@ beforeEach(() => {
   mockPrisma.platformConfig.findUnique.mockResolvedValue({ platformCommissionBp: 500, settlementCommissionBp: 0, gatewayFeeBearer: 'PLATFORM' });
   mockPrisma.fundsEntry.create.mockResolvedValue({ id: ENTRY });
   mockPrisma.providerTransaction.updateMany.mockResolvedValue({ count: 1 });
-  mockMonnify.verifyTransaction.mockResolvedValue({ paymentStatus: 'PAID', amountPaid: 10000 });
+  mockPaystack.verifyTransaction.mockResolvedValue({ status: 'success', reference: 'CCA-1', currency: 'NGN', amount: 1_000_000 });
 });
 
-describe('Monnify webhook signature (HMAC-SHA512)', () => {
-  const body = Buffer.from(JSON.stringify({ eventType: 'SUCCESSFUL_TRANSACTION', eventData: { paymentReference: 'CCA-1' } }));
+describe('Paystack webhook signature (HMAC-SHA512)', () => {
+  const body = Buffer.from(JSON.stringify({ event: 'charge.success', data: { reference: 'CCA-1' } }));
   const sign = (b: Buffer, secret: string) => crypto.createHmac('sha512', secret).update(b).digest('hex');
-  it('accepts the exact body signed with the client secret', () => {
+  it('accepts the exact body signed with the Paystack secret key', () => {
     expect(verifyWebhookSignature(body, sign(body, 'sekret'), 'sekret')).toBe(true);
   });
   it('rejects a tampered body, a wrong secret, a missing signature, and an empty secret', () => {
@@ -53,13 +53,13 @@ describe('Monnify webhook signature (HMAC-SHA512)', () => {
   });
 });
 
-describe('recording a Monnify payment', () => {
+describe('recording a Paystack payment', () => {
   it('writes a CONFIRMED contribution, ONE commission entry and a PENDING accrual', async () => {
     mockPrisma.providerTransaction.findUnique.mockResolvedValue(tx());
-    expect(await e.recordCollected('CCA-1', 'MNFY|1')).toBe('RECORDED');
+    expect(await e.recordCollected('CCA-1', 'CCA-1')).toBe('RECORDED');
     const created = mockPrisma.fundsEntry.create.mock.calls.map((c: any) => c[0].data);
     expect(created).toHaveLength(2);
-    expect(created[0]).toMatchObject({ type: 'CONTRIBUTION', status: 'CONFIRMED', fundsMode: 'ESCROW', amountKobo: 1_000_000n, providerRef: 'MNFY|1' });
+    expect(created[0]).toMatchObject({ type: 'CONTRIBUTION', status: 'CONFIRMED', fundsMode: 'ESCROW', amountKobo: 1_000_000n, providerRef: 'CCA-1' });
     expect(created[1]).toMatchObject({ type: 'COMMISSION', amountKobo: 50_000n, relatedEntryId: ENTRY });
     expect(mockPrisma.commissionAccrual.create).toHaveBeenCalledWith({ data: expect.objectContaining({ amountKobo: 50_000n, fundsEntryId: ENTRY }) });
     expect(sms).toHaveBeenCalledWith('+2348011111111', expect.stringContaining('₦100.00'.replace('100', '10000')));
@@ -67,49 +67,60 @@ describe('recording a Monnify payment', () => {
 
   it('is idempotent: an already-PAID transaction, or a lost race, records nothing', async () => {
     mockPrisma.providerTransaction.findUnique.mockResolvedValue(tx({ status: 'PAID' }));
-    expect(await e.recordCollected('CCA-1', 'MNFY|1')).toBe('DUPLICATE');
+    expect(await e.recordCollected('CCA-1', 'CCA-1')).toBe('DUPLICATE');
     mockPrisma.providerTransaction.findUnique.mockResolvedValue(tx());
     mockPrisma.providerTransaction.updateMany.mockResolvedValue({ count: 0 });
-    expect(await e.recordCollected('CCA-1', 'MNFY|1')).toBe('DUPLICATE');
+    expect(await e.recordCollected('CCA-1', 'CCA-1')).toBe('DUPLICATE');
     expect(mockPrisma.fundsEntry.create).not.toHaveBeenCalled();
   });
 
   it('settlement funds carry 0% commission by default: no commission entry at all', async () => {
     mockPrisma.providerTransaction.findUnique.mockResolvedValue(tx({ purposeType: 'SETTLEMENT_FUND' }));
-    await e.recordCollected('CCA-1', 'MNFY|1');
+    await e.recordCollected('CCA-1', 'CCA-1');
     expect(mockPrisma.fundsEntry.create).toHaveBeenCalledTimes(1);
     expect(mockPrisma.commissionAccrual.create).not.toHaveBeenCalled();
   });
 
-  it('re-checks with Monnify: not PAID, or paid less than asked, is never recorded', async () => {
+  it('re-checks with Paystack: not PAID, or paid less than asked, is never recorded', async () => {
     mockPrisma.providerTransaction.findUnique.mockResolvedValue(tx());
-    mockMonnify.verifyTransaction.mockResolvedValue({ paymentStatus: 'PENDING', amountPaid: 0 });
-    expect(await e.recordCollected('CCA-1', 'MNFY|1')).toBe('NOT_PAID');
-    mockMonnify.verifyTransaction.mockResolvedValue({ paymentStatus: 'PAID', amountPaid: 9000 });
-    expect(await e.recordCollected('CCA-1', 'MNFY|1')).toBe('AMOUNT_MISMATCH');
+    mockPaystack.verifyTransaction.mockResolvedValue({ status: 'pending', reference: 'CCA-1', currency: 'NGN', amount: 0 });
+    expect(await e.recordCollected('CCA-1', 'CCA-1')).toBe('NOT_PAID');
+    mockPaystack.verifyTransaction.mockResolvedValue({ status: 'success', reference: 'CCA-1', currency: 'NGN', amount: 900_000 });
+    expect(await e.recordCollected('CCA-1', 'CCA-1')).toBe('AMOUNT_MISMATCH');
     expect(mockPrisma.fundsEntry.create).not.toHaveBeenCalled();
-    expect(sms).toHaveBeenCalledWith('+2348099999999', expect.stringContaining('less than the contribution'));
+    expect(sms).toHaveBeenCalledWith('+2348099999999', expect.stringContaining('unexpected amount'));
+  });
+
+  it('requires the exact charged amount, reference and NGN currency', async () => {
+    mockPrisma.providerTransaction.findUnique.mockResolvedValue(tx({ chargeAmountKobo: 1_050_000n }));
+    mockPaystack.verifyTransaction.mockResolvedValue({ status: 'success', reference: 'CCA-1', currency: 'NGN', amount: 1_000_000 });
+    expect(await e.recordCollected('CCA-1', 'CCA-1')).toBe('AMOUNT_MISMATCH');
+    mockPaystack.verifyTransaction.mockResolvedValue({ status: 'success', reference: 'CCA-1', currency: 'USD', amount: 1_050_000 });
+    expect(await e.recordCollected('CCA-1', 'CCA-1')).toBe('AMOUNT_MISMATCH');
+    mockPaystack.verifyTransaction.mockResolvedValue({ status: 'success', reference: 'OTHER', currency: 'NGN', amount: 1_050_000 });
+    expect(await e.recordCollected('CCA-1', 'CCA-1')).toBe('AMOUNT_MISMATCH');
+    expect(mockPrisma.fundsEntry.create).not.toHaveBeenCalled();
   });
 
   it('ignores references we never issued', async () => {
     mockPrisma.providerTransaction.findUnique.mockResolvedValue(null);
-    expect(await e.recordCollected('NOPE', 'MNFY|1')).toBe('UNKNOWN');
+    expect(await e.recordCollected('NOPE', 'CCA-1')).toBe('UNKNOWN');
   });
 });
 
 describe('escrow gate', () => {
   const OLD = process.env.NODE_ENV;
   afterEach(() => { process.env.NODE_ENV = OLD; });
-  it('refuses to collect in production while MONNIFY_POOLING_APPROVED is false', async () => {
+  it('refuses to collect in production while PAYSTACK_POOLING_APPROVED is false', async () => {
     process.env.NODE_ENV = 'production';
-    await expect(e.collect({ groupId: GROUP, payerUserId: PAYER, purposeType: 'AJO', purposeId: POOL, amountKobo: 1000n })).rejects.toThrow('MONNIFY_POOLING_APPROVED');
+    await expect(e.collect({ groupId: GROUP, payerUserId: PAYER, purposeType: 'AJO', purposeId: POOL, amountKobo: 1000n })).rejects.toThrow('PAYSTACK_POOLING_APPROVED');
     expect(mockPrisma.providerTransaction.create).not.toHaveBeenCalled();
   });
   it('works in sandbox/test', async () => {
-    mockMonnify.initializeTransaction.mockResolvedValue({ checkoutUrl: 'https://pay/x', transactionReference: 'MNFY|9' });
+    mockPaystack.initializeTransaction.mockResolvedValue({ checkoutUrl: 'https://pay/x', transactionReference: 'CCA-9' });
     const r = await e.collect({ groupId: GROUP, payerUserId: PAYER, purposeType: 'AJO', purposeId: POOL, amountKobo: 1_000_000n, chargeKobo: 1_000_000n });
     expect(r).toMatchObject({ kind: 'CHECKOUT', checkoutUrl: 'https://pay/x' });
-    expect(mockMonnify.initializeTransaction.mock.calls[0][0]).toBe(10000);
+    expect(mockPaystack.initializeTransaction.mock.calls[0][0]).toBe(1_000_000n);
   });
 });
 
@@ -149,19 +160,19 @@ describe('disbursement', () => {
     beforeEach(() => {
       mockPrisma.fundsEntry.groupBy.mockResolvedValue([{ type: 'CONTRIBUTION', _sum: { amountKobo: 5_000_000n } }]);
       mockPrisma.fundsEntry.aggregate.mockResolvedValue({ _sum: { amountKobo: 0n } });
-      mockMonnify.initiateSingleTransfer.mockResolvedValue({ state: 'PENDING' });
+      mockPaystack.initiateSingleTransfer.mockResolvedValue({ state: 'PENDING' });
       mockPrisma.fundsEntry.findUniqueOrThrow.mockResolvedValue({ id: ENTRY, status: 'DECLARED' });
     });
     it('starts a disbursement and leaves the entry DECLARED until the bank confirms', async () => {
       await e.release(rel);
       expect(mockPrisma.fundsEntry.create).toHaveBeenCalledWith({ data: expect.objectContaining({ type: 'RELEASE', fundsMode: 'ESCROW', amountKobo: 3_000_000n }) });
-      expect(mockMonnify.initiateSingleTransfer).toHaveBeenCalledWith(expect.objectContaining({ amountNaira: '30000.00', bankCode: '058' }));
+      expect(mockPaystack.initiateSingleTransfer).toHaveBeenCalledWith(expect.objectContaining({ amountNaira: '30000.00', bankCode: '058' }));
       expect(mockPrisma.fundsEntry.updateMany).not.toHaveBeenCalled();
     });
     it('cannot release more than the group holds, counting payouts already in flight', async () => {
       mockPrisma.fundsEntry.aggregate.mockResolvedValue({ _sum: { amountKobo: 3_000_000n } });
       await expect(e.release(rel)).rejects.toThrow('available');
-      expect(mockMonnify.initiateSingleTransfer).not.toHaveBeenCalled();
+      expect(mockPaystack.initiateSingleTransfer).not.toHaveBeenCalled();
     });
     it('needs a destination account', async () => {
       await expect(e.release({ ...rel, destination: undefined })).rejects.toThrow('destination');
@@ -175,11 +186,11 @@ describe('refunds and commission lifecycle', () => {
     mockPrisma.fundsEntry.findUnique.mockResolvedValue(contribution);
     mockPrisma.fundsEntry.findFirst.mockResolvedValue(null);
     mockPrisma.user.findUnique.mockResolvedValue({ bankAccountNo: '0123456789', bankCode: '058' });
-    mockMonnify.initiateSingleTransfer.mockResolvedValue({ state: 'PENDING' });
+    mockPaystack.initiateSingleTransfer.mockResolvedValue({ state: 'PENDING' });
     mockPrisma.fundsEntry.findUniqueOrThrow.mockResolvedValue({ id: ENTRY });
     await e.refund({ entryId: ENTRY, actorId: ADMIN });
     expect(mockPrisma.fundsEntry.create).toHaveBeenCalledWith({ data: expect.objectContaining({ type: 'REFUND', amountKobo: 1_000_000n, relatedEntryId: ENTRY }) });
-    expect(mockMonnify.initiateSingleTransfer).toHaveBeenCalledWith(expect.objectContaining({ amountNaira: '10000.00' }));
+    expect(mockPaystack.initiateSingleTransfer).toHaveBeenCalledWith(expect.objectContaining({ amountNaira: '10000.00' }));
   });
   it('needs bank details, and cannot refund twice', async () => {
     mockPrisma.fundsEntry.findUnique.mockResolvedValue(contribution);
@@ -197,7 +208,7 @@ describe('refunds and commission lifecycle', () => {
   it('dissolving a pool refunds every contribution in full, and one member without bank details does not block the rest', async () => {
     mockPrisma.communityGroup.findUnique.mockResolvedValue({ id: GROUP, fundsMode: 'ESCROW' });
     mockPrisma.fundsEntry.findMany.mockResolvedValue([{ id: id('1') }, { id: id('2') }, { id: id('3') }]);
-    const refund = jest.spyOn(MonnifyEscrowProvider.prototype, 'refund')
+    const refund = jest.spyOn(PaystackEscrowProvider.prototype, 'refund')
       .mockResolvedValueOnce({ id: 'r1' } as never)
       .mockRejectedValueOnce(new Error('The member needs to add their bank account'))
       .mockResolvedValueOnce({ id: 'r3' } as never);

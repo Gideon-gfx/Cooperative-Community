@@ -12,10 +12,10 @@ const mockPrisma: Record<string, any> = {
   $transaction: (fn: (db: unknown) => unknown) => fn(mockPrisma),
 };
 const sms = jest.fn();
-const mockMonnify = { verifyTransaction: jest.fn(), initializeTransaction: jest.fn() };
+const mockPaystack = { verifyTransaction: jest.fn(), initializeTransaction: jest.fn() };
 jest.mock('../lib/prisma', () => ({ prisma: mockPrisma }));
 jest.mock('../lib/notify', () => ({ safeSms: (...a: unknown[]) => sms(...a), safeSmsAndEmail: (...a: unknown[]) => a[0] && sms(a[0], a[3]), naira: (n: unknown) => `₦${n}` }));
-jest.mock('../services/monnify.service', () => ({ ...jest.requireActual('../services/monnify.service'), ...mockMonnify }));
+jest.mock('../services/paystack.service', () => ({ ...jest.requireActual('../services/paystack.service'), ...mockPaystack }));
 
 import fs from 'fs';
 import path from 'path';
@@ -38,8 +38,8 @@ beforeEach(() => {
   mockPrisma.user.findUnique.mockResolvedValue({ phoneNumber: '+2348011111111' });
   mockPrisma.user.findUniqueOrThrow.mockResolvedValue({ id: USER, fullName: 'Mama Bísí', phoneNumber: '+2348011111111' });
   mockPrisma.user.findMany.mockResolvedValue([{ phoneNumber: '+2348099999999' }]);
-  mockMonnify.initializeTransaction.mockResolvedValue({ checkoutUrl: 'https://pay/x', transactionReference: 'MNFY|1' });
-  mockMonnify.verifyTransaction.mockResolvedValue({ paymentStatus: 'PAID', amountPaid: 10000 });
+  mockPaystack.initializeTransaction.mockResolvedValue({ checkoutUrl: 'https://pay/x', transactionReference: 'CCS-1' });
+  mockPaystack.verifyTransaction.mockImplementation(async (reference: string) => ({ status: 'success', reference, currency: 'NGN', amount: 1_000_000 }));
   decisions.billing.enforced = false;
   decisions.billing.memberPlusEnabled = false;
 });
@@ -153,7 +153,7 @@ describe('subscribing', () => {
     expect(mockPrisma.subscriptionInvoice.create.mock.calls[0][0].data).toMatchObject({ amountKobo: 1_000_000n, plan: 'ORGANIZER', interval: 'MONTHLY' });
     expect(mockPrisma.subscriptionInvoice.create.mock.calls[0][0].data.paymentReference).toMatch(/^CCS-/);
     expect(out.invoice?.checkoutUrl).toBe('https://pay/x');
-    expect(mockMonnify.initializeTransaction.mock.calls[0][0]).toBe(10000);
+    expect(mockPaystack.initializeTransaction.mock.calls[0][0]).toBe(1_000_000n);
   });
 });
 
@@ -168,7 +168,7 @@ describe('paying a subscription invoice', () => {
   });
 
   it('an early renewal extends from where the period ended, losing no time', async () => {
-    expect(await recordBillingPayment('CCS-1', 'MNFY|1')).toBe('RECORDED');
+    expect(await recordBillingPayment('CCS-1', 'CCS-1')).toBe('RECORDED');
     const data = mockPrisma.subscription.update.mock.calls[0][0].data;
     expect(data).toMatchObject({ status: 'ACTIVE', priceKobo: 1_000_000n, graceEndsAt: null, remindersSent: [] });
     expect(data.currentPeriodStart).toEqual(d('2026-04-01T00:00:00Z'));
@@ -177,35 +177,35 @@ describe('paying a subscription invoice', () => {
 
   it('paying inside the grace window still extends from the old end', async () => {
     mockPrisma.subscription.findUniqueOrThrow.mockResolvedValue(sub({ status: 'GRACE' }));
-    await recordBillingPayment('CCS-1', 'MNFY|1');
+    await recordBillingPayment('CCS-1', 'CCS-1');
     expect(mockPrisma.subscription.update.mock.calls[0][0].data.currentPeriodStart).toEqual(d('2026-04-01T00:00:00Z'));
   });
 
   it('paying after the plan has lapsed starts a fresh period from today, not backdated', async () => {
     mockPrisma.subscription.findUniqueOrThrow.mockResolvedValue(sub({ status: 'LAPSED' }));
     const before = Date.now();
-    await recordBillingPayment('CCS-1', 'MNFY|1');
+    await recordBillingPayment('CCS-1', 'CCS-1');
     expect(mockPrisma.subscription.update.mock.calls[0][0].data.currentPeriodStart.getTime()).toBeGreaterThanOrEqual(before);
   });
 
   it('the period is frozen at the price that was paid, even if the price later changes', async () => {
     mockPrisma.subscriptionInvoice.findUnique.mockResolvedValue(invoice({ amountKobo: 1_000_000n }));
-    mockMonnify.verifyTransaction.mockResolvedValue({ paymentStatus: 'PAID', amountPaid: 10000 });
-    await recordBillingPayment('CCS-1', 'MNFY|1');
+    mockPaystack.verifyTransaction.mockResolvedValue({ status: 'success', reference: 'CCS-1', currency: 'NGN', amount: 1_000_000 });
+    await recordBillingPayment('CCS-1', 'CCS-1');
     expect(mockPrisma.subscription.update.mock.calls[0][0].data.priceKobo).toBe(1_000_000n);
     expect(mockPrisma.planPrice.findFirst).not.toHaveBeenCalled(); // the current price list is not consulted when a period is paid
   });
 
-  it('is idempotent and re-checks with Monnify', async () => {
+  it('is idempotent and re-checks with Paystack', async () => {
     mockPrisma.subscriptionInvoice.findUnique.mockResolvedValue(invoice({ status: 'PAID' }));
-    expect(await recordBillingPayment('CCS-1', 'MNFY|1')).toBe('DUPLICATE');
+    expect(await recordBillingPayment('CCS-1', 'CCS-1')).toBe('DUPLICATE');
     mockPrisma.subscriptionInvoice.findUnique.mockResolvedValue(invoice());
     mockPrisma.subscriptionInvoice.updateMany.mockResolvedValue({ count: 0 });
-    expect(await recordBillingPayment('CCS-1', 'MNFY|1')).toBe('DUPLICATE');
-    mockMonnify.verifyTransaction.mockResolvedValue({ paymentStatus: 'PENDING', amountPaid: 0 });
-    expect(await recordBillingPayment('CCS-1', 'MNFY|1')).toBe('NOT_PAID');
-    mockMonnify.verifyTransaction.mockResolvedValue({ paymentStatus: 'PAID', amountPaid: 5000 });
-    expect(await recordBillingPayment('CCS-1', 'MNFY|1')).toBe('AMOUNT_MISMATCH');
+    expect(await recordBillingPayment('CCS-1', 'CCS-1')).toBe('DUPLICATE');
+    mockPaystack.verifyTransaction.mockResolvedValue({ status: 'pending', reference: 'CCS-1', currency: 'NGN', amount: 0 });
+    expect(await recordBillingPayment('CCS-1', 'CCS-1')).toBe('NOT_PAID');
+    mockPaystack.verifyTransaction.mockResolvedValue({ status: 'success', reference: 'CCS-1', currency: 'NGN', amount: 500_000 });
+    expect(await recordBillingPayment('CCS-1', 'CCS-1')).toBe('AMOUNT_MISMATCH');
     mockPrisma.subscriptionInvoice.findUnique.mockResolvedValue(null);
     mockPrisma.commissionInvoice.findUnique.mockResolvedValue(null);
     expect(await recordBillingPayment('NOPE', 'x')).toBe('UNKNOWN');
@@ -215,9 +215,9 @@ describe('paying a subscription invoice', () => {
     mockPrisma.subscriptionInvoice.findUnique.mockResolvedValue(null);
     mockPrisma.commissionInvoice.findUnique.mockResolvedValue({ id: INV, collectorUserId: USER, amountKobo: 1_000_000n, status: 'PENDING' });
     mockPrisma.commissionInvoice.updateMany.mockResolvedValue({ count: 1 });
-    expect(await recordBillingPayment('CCC-1', 'MNFY|2')).toBe('RECORDED');
+    expect(await recordBillingPayment('CCC-1', 'CCC-1')).toBe('RECORDED');
     mockPrisma.commissionInvoice.updateMany.mockResolvedValue({ count: 0 });
-    expect(await recordBillingPayment('CCC-1', 'MNFY|2')).toBe('DUPLICATE');
+    expect(await recordBillingPayment('CCC-1', 'CCC-1')).toBe('DUPLICATE');
   });
 });
 

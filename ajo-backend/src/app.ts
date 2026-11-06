@@ -25,6 +25,7 @@ import { campaignsRouter } from './modules/campaigns/campaigns.router';
 import { ussdRouter } from './modules/ussd/ussd.router';
 import { termiiRouter } from './modules/termii/termii.router';
 import { pushRouter } from './modules/push/push.router';
+import { financialAssistanceRouter } from './modules/financial-assistance/financial-assistance.router';
 import { UPLOAD_ROOT } from './services/storage.service';
 
 const app = express();
@@ -33,13 +34,14 @@ app.set('trust proxy', 1);
 app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } })); // uploaded files are loaded by the apps
 app.use('/files', express.static(UPLOAD_ROOT));
 app.use(cors());
-// The raw body is kept for the Monnify webhook: its HMAC signature is computed over the exact bytes received.
+// The raw body is kept for the Paystack webhook: its HMAC signature is computed over the exact bytes received.
 app.use(express.json({ limit: '1mb', verify: (req, _res, buf) => { (req as unknown as { rawBody: Buffer }).rawBody = buf; } }));
 app.use(express.urlencoded({ extended: false })); // USSD providers post form-encoded bodies
 if (process.env.NODE_ENV !== 'test') {
   app.use('/api/', rateLimit({ windowMs: 60_000, limit: 300 }));
   app.use('/api/auth/forgot-password', rateLimit({ windowMs: 10 * 60_000, limit: 5 }));
   app.use('/api/auth/forgot-pin', rateLimit({ windowMs: 10 * 60_000, limit: 5 }));
+  app.use('/api/auth/request-pin-change', rateLimit({ windowMs: 10 * 60_000, limit: 5 }));
   app.use('/api/auth/verify-reset-code', rateLimit({ windowMs: 10 * 60_000, limit: 15 }));
   app.use('/api/auth/reset-pin', rateLimit({ windowMs: 10 * 60_000, limit: 10 }));
   app.use('/api/auth/reset-password', rateLimit({ windowMs: 10 * 60_000, limit: 10 }));
@@ -64,6 +66,7 @@ app.use('/api/settlement', settlementRouter);
 app.use('/api/trust', trustRouter);
 app.use('/api/admin', adminBillingRouter);
 app.use('/api/fees', feesRouter);
+app.use('/api/financial-assistance', financialAssistanceRouter);
 app.use('/api/uploads', uploadRouter);
 app.use('/api/agent', agentRouter);
 app.use('/api/disputes', disputesRouter);

@@ -58,12 +58,27 @@ enum PayoutStatus {
 enum PaymentMethod {
   TRANSFER
   CASH
+  PAYSTACK
 }
 
 enum PaymentStatus {
   PENDING
   VERIFIED
   REJECTED
+}
+
+enum FinancialAssistantApplicationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum FinancialAssistanceRequestStatus {
+  REQUESTED
+  ACCEPTED
+  DECLINED
+  COMPLETED
+  CANCELLED
 }
 
 enum LedgerDirection {
@@ -240,6 +255,46 @@ model PasswordResetCode {
   createdAt DateTime @default(now())
 }
 
+model PinChangeCode {
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  userId    String   @unique @db.ObjectId
+  codeHash  String
+  expiresAt DateTime
+  attempts  Int      @default(0)
+  createdAt DateTime @default(now())
+}
+
+model FinancialAssistantProfile {
+  id               String                               @id @default(auto()) @map("_id") @db.ObjectId
+  userId           String                               @unique @db.ObjectId
+  status           FinancialAssistantApplicationStatus @default(PENDING)
+  services         String
+  feeNaira         Float
+  feeDetails       String?
+  reviewedById     String?                              @db.ObjectId
+  reviewNote       String?
+  createdAt        DateTime                             @default(now())
+  updatedAt        DateTime                             @updatedAt
+  requests         FinancialAssistanceRequest[]
+
+  @@index([status, updatedAt])
+}
+
+model FinancialAssistanceRequest {
+  id                     String                           @id @default(auto()) @map("_id") @db.ObjectId
+  assistantProfileId     String                           @db.ObjectId
+  requesterId            String                           @db.ObjectId
+  message                String
+  status                 FinancialAssistanceRequestStatus @default(REQUESTED)
+  responseNote           String?
+  createdAt              DateTime                         @default(now())
+  updatedAt              DateTime                         @updatedAt
+  assistant              FinancialAssistantProfile       @relation(fields: [assistantProfileId], references: [id], onDelete: Cascade)
+
+  @@index([assistantProfileId, status, createdAt])
+  @@index([requesterId, createdAt])
+}
+
 model AuditLog {
   id        String   @id @default(auto()) @map("_id") @db.ObjectId
   actorId   String?  @db.ObjectId
@@ -263,7 +318,7 @@ model CommunityGroup {
   avatarUrl   String?
   country     String   @default("NG")
   currency    String   @default("NGN")
-  // ESCROW (default): contributions go through Monnify. COLLECTOR_CUSTODY (opt-in): members pay the collector's bank account directly.
+  // ESCROW (default): contributions go through Paystack. COLLECTOR_CUSTODY (opt-in): members pay the collector's bank account directly.
   // A group is never mixed-mode. A requested switch (pendingFundsMode) only takes effect at the start of the next cycle.
   fundsMode            FundsMode          @default(ESCROW)
   fundsModeLockedUntil DateTime?
@@ -435,6 +490,7 @@ model ContributionPayment {
   method         PaymentMethod
   status         PaymentStatus @default(PENDING)
   proofUrl       String?
+  checkoutUrl    String?
   reference      String?
   // Who entered it: the member, or the collector acting for them (cash / assisted accounts)
   recordedById   String        @db.ObjectId
@@ -867,7 +923,7 @@ model FundsEntry {
   counterpartyUserId      String?          @db.ObjectId
   // CUSTODY entries only: the collector's bank account the payer paid into
   facilitatorAccountId    String?          @db.ObjectId
-  // ESCROW entries: Monnify transactionReference / disbursement reference
+  // ESCROW entries: Paystack transactionReference / disbursement reference
   providerRef             String?
   // Money in kobo (1/100 naira) as a BigInt: MongoDB has no Decimal type and floats must never hold money.
   // ADJUSTMENT amounts may be negative. Use src/lib/kobo.ts to convert to/from naira.
@@ -896,14 +952,14 @@ model FundsEntry {
   @@index([purposeType, purposeId, status])
 }
 
-// ── ESCROW (Monnify) ──────────────────────────
-// One row per payment we asked Monnify to collect, or per disbursement we asked it to make.
+// ── ESCROW (Paystack) ──────────────────────────
+// One row per payment we asked Paystack to collect, or per disbursement we asked it to make.
 
 model ProviderTransaction {
   id                   String           @id @default(auto()) @map("_id") @db.ObjectId
-  provider             String           @default("MONNIFY")
+  provider             String           @default("PAYSTACK")
   kind                 ProviderTxKind
-  // Our own idempotent reference, sent to Monnify as paymentReference / disbursement reference
+  // Our own idempotent reference, sent to Paystack as transaction/transfer reference.
   paymentReference     String           @unique
   transactionReference String?
   groupId              String           @db.ObjectId
@@ -912,6 +968,8 @@ model ProviderTransaction {
   payerUserId          String           @db.ObjectId
   payeeUserId          String?          @db.ObjectId
   amountKobo           BigInt
+  // Exact checkout charge, including any payer-borne gateway fee. Null only on legacy rows.
+  chargeAmountKobo     BigInt?
   status               ProviderTxStatus @default(INITIATED)
   checkoutUrl          String?
   fundsEntryId         String?          @db.ObjectId
@@ -924,7 +982,7 @@ model ProviderTransaction {
   @@index([purposeType, purposeId])
 }
 
-// Each Monnify webhook delivery is recorded once. The unique reference makes handlers idempotent.
+// Each Paystack webhook delivery is recorded once. The unique reference makes handlers idempotent.
 model WebhookReceipt {
   id                   String   @id @default(auto()) @map("_id") @db.ObjectId
   transactionReference String   @unique
@@ -1087,7 +1145,7 @@ model ConsentUiTranslation {
 }
 
 // ── SUBSCRIPTIONS & COMMISSION BILLING (1C) ───
-// The platform's own revenue. It is paid through Monnify but never touches, and is never mixed with, pooled group funds.
+// The platform's own revenue. It is paid through Paystack but never touches, and is never mixed with, pooled group funds.
 
 enum PlanKind {
   ORGANIZER
@@ -1644,7 +1702,7 @@ model SettlementFund {
 // ── SETTLEMENT FUND (Prompt 3) ────────────────
 // The master saves monthly toward the apprentice's start-up capital, in ESCROW. Balances are derived from CONFIRMED ledger
 // entries only. There is no interest, no yield and no investor money: the graduate receives exactly what was paid in.
-// Release is a Monnify disbursement, after the graduate confirms where it goes and 2 Trust Board members approve.
+// Release is a Paystack disbursement, after the graduate confirms where it goes and 2 Trust Board members approve.
 
 enum ReleaseStatus {
   AWAITING_DESTINATION

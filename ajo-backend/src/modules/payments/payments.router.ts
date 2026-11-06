@@ -5,56 +5,80 @@ import { HttpError } from '../../lib/errors';
 import { audit } from '../../lib/audit';
 import { objectId } from '../../lib/validators';
 import { authenticate, roleGuard } from '../../middleware/auth.middleware';
-import { verifyWebhookSignature } from '../../services/monnify.service';
+import { disbursementStatus, verifyWebhookSignature } from '../../services/paystack.service';
 import { serializeEntry } from '../ledger/ledger.router';
 import { recordBillingPayment } from '../billing/billing.service';
-import { MonnifyEscrowProvider } from './monnify-escrow.provider';
+import { PaystackEscrowProvider } from './paystack-escrow.provider';
 import { approveTier, cleanRecord, completedCycles, eligibleTier, requestFundsMode, requestTierUpgrade, verifyCollectorIdentity } from './custody.service';
 import { contribute, previewFees } from './payments.service';
+import { recordPaystackAjoPayment } from '../ajo/ajo.service';
 
 export const paymentsRouter = Router();
 
-// ── Monnify webhook ─────────────────────────────────────────────────────────
+async function processCharge(reference: string) {
+  if (reference.startsWith('AJO-')) return recordPaystackAjoPayment(reference);
+  const escrow = new PaystackEscrowProvider();
+  return /^CC[SC]-/.test(reference)
+    ? recordBillingPayment(reference, reference)
+    : escrow.recordCollected(reference, reference);
+}
+
+// Paystack redirects the browser here after checkout. The result is not trusted: the billing/escrow handler
+// independently verifies the reference, amount, currency and status against Paystack's API.
+paymentsRouter.get('/callback/paystack', async (req, res) => {
+  const parsed = z.object({ reference: z.string().min(1).max(100) }).safeParse(req.query);
+  if (!parsed.success) return void res.status(400).json({ error: 'Missing payment reference' });
+  const outcome = await processCharge(parsed.data.reference);
+  if (outcome === 'NOT_PAID') return void res.status(409).json({ ok: false, outcome });
+  if (outcome === 'AMOUNT_MISMATCH') return void res.status(422).json({ ok: false, outcome });
+  if (outcome === 'UNKNOWN') return void res.status(404).json({ ok: false, outcome });
+  res.json({ ok: true, outcome });
+});
+
+// ── Paystack webhook ────────────────────────────────────────────────────────
 // Unauthenticated by design: the HMAC-SHA512 signature over the RAW body is the authentication. Each delivery is
-// recorded once (WebhookReceipt), so Monnify's retries and duplicates are harmless.
-paymentsRouter.post('/webhook/monnify', async (req, res) => {
+// recorded once (WebhookReceipt), so Paystack's retries and duplicates are harmless.
+paymentsRouter.post('/webhook/paystack', async (req, res) => {
   const raw = (req as unknown as { rawBody?: Buffer }).rawBody;
-  if (!raw || !verifyWebhookSignature(raw, req.header('monnify-signature'))) {
-    console.warn('[webhook] rejected: bad or missing Monnify signature');
+  if (!raw || !verifyWebhookSignature(raw, req.header('x-paystack-signature'))) {
+    console.warn('[webhook] rejected: bad or missing Paystack signature');
     return void res.status(401).json({ error: 'Invalid signature' });
   }
   const body = z
-    .object({ eventType: z.string(), eventData: z.object({ paymentReference: z.string().optional(), transactionReference: z.string().optional(), reference: z.string().optional(), status: z.string().optional(), paymentStatus: z.string().optional() }).passthrough() })
+    .object({ event: z.string(), data: z.object({ reference: z.string().optional() }).passthrough() })
     .safeParse(req.body);
   if (!body.success) return void res.status(400).json({ error: 'Malformed event' });
-  const { eventType, eventData } = body.data;
-  const ref = eventData.transactionReference ?? eventData.reference ?? eventData.paymentReference;
+  const { event, data } = body.data;
+  const ref = data.reference;
   if (!ref) return void res.status(400).json({ error: 'No reference' });
 
-  const key = `${eventType}:${ref}`;
+  const key = `${event}:${ref}`;
   try {
-    await prisma.webhookReceipt.create({ data: { transactionReference: key, eventType } });
+    await prisma.webhookReceipt.create({ data: { transactionReference: key, eventType: event } });
   } catch (e) {
     if ((e as { code?: string }).code === 'P2002') return void res.json({ ok: true, duplicate: true });
     throw e;
   }
 
   try {
-    const escrow = new MonnifyEscrowProvider();
     let outcome: string = 'IGNORED';
-    if (eventType === 'SUCCESSFUL_TRANSACTION' && eventData.paymentReference && eventData.transactionReference) {
-      // Platform billing (subscriptions CCS-, commission invoices CCC-) is the platform's own revenue and is kept apart from pooled funds.
-      outcome = /^CC[SC]-/.test(eventData.paymentReference)
-        ? await recordBillingPayment(eventData.paymentReference, eventData.transactionReference)
-        : await escrow.recordCollected(eventData.paymentReference, eventData.transactionReference);
-    } else if (eventType === 'SUCCESSFUL_DISBURSEMENT' && eventData.reference) {
-      outcome = await escrow.finalizeDisbursement(eventData.reference, true);
-    } else if ((eventType === 'FAILED_DISBURSEMENT' || eventType === 'REVERSED_DISBURSEMENT') && eventData.reference) {
-      outcome = await escrow.finalizeDisbursement(eventData.reference, false, eventType);
+    if (event === 'charge.success') {
+      outcome = await processCharge(ref);
+      if (outcome === 'NOT_PAID') {
+        await prisma.webhookReceipt.deleteMany({ where: { transactionReference: key } });
+        return void res.status(503).json({ error: 'Payment is not yet verifiable; retry the webhook' });
+      }
+    } else if (['transfer.success', 'transfer.failed', 'transfer.reversed'].includes(event)) {
+      const state = await disbursementStatus(ref);
+      if (state === 'PENDING') {
+        await prisma.webhookReceipt.deleteMany({ where: { transactionReference: key } });
+        return void res.status(503).json({ error: 'Transfer is not yet verifiable; retry the webhook' });
+      }
+      outcome = await new PaystackEscrowProvider().finalizeDisbursement(ref, state === 'SUCCESS', state === 'FAILED' ? event : undefined);
     }
     res.json({ ok: true, outcome });
   } catch (e) {
-    // Let Monnify retry: forget that we saw this delivery, then fail.
+    // Let Paystack retry: forget that we saw this delivery, then fail.
     await prisma.webhookReceipt.deleteMany({ where: { transactionReference: key } });
     console.error('[webhook] handler failed', (e as Error).message);
     res.status(500).json({ error: 'Could not process the event' });

@@ -24,9 +24,12 @@ export interface CustodyTier {
   entityAccountOnly: boolean;
 }
 
+export const isPaystackTestMode = () =>
+  bool(process.env.PAYSTACK_TEST_MODE, false) && process.env.PAYSTACK_SECRET_KEY?.startsWith('sk_test_') === true;
+
 export const decisions = {
-  // 1. Monnify and pooled funds. ESCROW is sandbox/staging only until Monnify confirms pooled use in writing.
-  monnifyPoolingApproved: bool(process.env.MONNIFY_POOLING_APPROVED, false),
+  // 1. Live production pooling remains gated pending explicit legal and Paystack approval.
+  paystackPoolingApproved: bool(process.env.PAYSTACK_POOLING_APPROVED, false),
   // 2. Consent documents. Custody cannot be enabled in production until a lawyer approves them.
   consentDocsApproved: bool(process.env.CONSENT_DOCS_APPROVED, false),
   // 3. Commission
@@ -34,7 +37,7 @@ export const decisions = {
   settlementCommissionBp: num(process.env.SETTLEMENT_COMMISSION_PCT, 0) * 100, // 0% on apprenticeship settlement funds
   // 4. Custody caps and gateway fees
   gatewayFeeBearer: (['PLATFORM', 'GROUP', 'PAYER'].includes(process.env.GATEWAY_FEE_BEARER ?? '') ? process.env.GATEWAY_FEE_BEARER : 'PLATFORM') as 'PLATFORM' | 'GROUP' | 'PAYER',
-  // What the gateway charges, in basis points of the payment. 0 until Monnify's rates for this account are confirmed.
+  // What the gateway charges, in basis points of the payment. 0 until Paystack's rates for this account are confirmed.
   gatewayFeeBp: num(process.env.GATEWAY_FEE_BP, 0),
   gatewayFeeReviewThresholdBp: 150, // review the bearer if gateway fees exceed ~1.5% of volume
   custodyTiers: [
@@ -79,7 +82,8 @@ export interface Gate { name: string; open: boolean; effect: string }
 /** What is switched on and off right now. Production refuses gated features until the gate is opened. */
 export function launchGates(): Gate[] {
   return [
-    { name: 'MONNIFY_POOLING_APPROVED', open: decisions.monnifyPoolingApproved, effect: 'ESCROW collection/disbursement in production (sandbox always works)' },
+    { name: 'PAYSTACK_POOLING_APPROVED', open: decisions.paystackPoolingApproved || isPaystackTestMode(), effect: 'Paystack collections/transfers using live keys (Paystack balance is not segregated escrow); test keys may be enabled separately with PAYSTACK_TEST_MODE' },
+    { name: 'PAYSTACK_TEST_MODE', open: isPaystackTestMode(), effect: 'Paystack test transactions only; requires PAYSTACK_TEST_MODE=true and an sk_test_ secret key' },
     { name: 'CONSENT_DOCS_APPROVED', open: decisions.consentDocsApproved, effect: 'COLLECTOR_CUSTODY in production, and the production consent flow' },
     { name: 'BILLING_ENFORCED', open: decisions.billing.enforced, effect: 'Blocks NEW cycles for organizers with no active subscription or an unpaid commission invoice (members are never blocked)' },
     { name: 'BIOMETRIC_KYC_ENABLED', open: decisions.biometricKycEnabled, effect: 'Not implemented. Always closed in this phase' },
@@ -88,17 +92,19 @@ export function launchGates(): Gate[] {
 
 export function logLaunchGates() {
   for (const g of launchGates()) console.log(`[gate] ${g.name} = ${g.open ? 'OPEN' : 'closed'} (${g.effect})`);
-  if (isProduction() && !decisions.monnifyPoolingApproved) {
-    console.warn('\n⚠️  [gate] MONNIFY_POOLING_APPROVED is false in PRODUCTION. Confirm in writing with Monnify that rotational savings, group buying and settlement funds are permitted merchant use before enabling escrow.\n');
+  if (isProduction() && !decisions.paystackPoolingApproved) {
+    console.warn('\n⚠️  [gate] PAYSTACK_POOLING_APPROVED is false in PRODUCTION. Confirm merchant-use and custody terms with Paystack and counsel before enabling transfers. Paystack balance is not segregated escrow.\n');
   }
 }
 
 /** Throws a clear error if a gated feature is used in production while its gate is closed. */
-export function assertGateOpen(gate: 'MONNIFY_POOLING_APPROVED' | 'CONSENT_DOCS_APPROVED'): void {
+export function assertGateOpen(gate: 'PAYSTACK_POOLING_APPROVED' | 'CONSENT_DOCS_APPROVED'): void {
   if (!isProduction()) return;
-  const open = gate === 'MONNIFY_POOLING_APPROVED' ? decisions.monnifyPoolingApproved : decisions.consentDocsApproved;
+  const open = gate === 'PAYSTACK_POOLING_APPROVED'
+    ? decisions.paystackPoolingApproved || isPaystackTestMode()
+    : decisions.consentDocsApproved;
   if (!open) {
-    const e = new Error(`${gate} is not enabled yet, so this feature is unavailable in production.`) as Error & { status: number };
+    const e = new Error(`${gate} is not enabled yet. For test payments, set PAYSTACK_TEST_MODE=true and configure an sk_test_ key.`) as Error & { status: number };
     e.status = 503;
     throw e;
   }

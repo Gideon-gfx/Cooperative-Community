@@ -16,7 +16,7 @@ const mockValidate = jest.fn();
 jest.mock('../lib/prisma', () => ({ prisma: db }));
 jest.mock('../lib/notify', () => ({ safeSms: (...a: unknown[]) => sms(...a), safeSmsAndEmail: (...a: unknown[]) => a[0] && sms(a[0], a[3]), naira: (n: unknown) => `₦${n}` }));
 jest.mock('../modules/payments/payments.service', () => ({ contribute: (...a: unknown[]) => mockContribute(...a) }));
-jest.mock('../services/monnify.service', () => ({ ...jest.requireActual('../services/monnify.service'), validateBankAccount: (...a: unknown[]) => mockValidate(...a) }));
+jest.mock('../services/paystack.service', () => ({ ...jest.requireActual('../services/paystack.service'), validateBankAccount: (...a: unknown[]) => mockValidate(...a) }));
 jest.mock('../modules/apprenticeship/contracts.service', () => {
   const { roleOf } = jest.requireActual('../modules/apprenticeship/contracts.logic');
   return {
@@ -30,7 +30,7 @@ jest.mock('../modules/apprenticeship/contracts.service', () => {
   };
 });
 
-import { MonnifyEscrowProvider } from '../modules/payments/monnify-escrow.provider';
+import { PaystackEscrowProvider } from '../modules/payments/paystack-escrow.provider';
 import { scheduleDues } from '../modules/settlement/settlement.logic';
 import { shiftDues } from '../modules/settlement/settlement.dues';
 import {
@@ -43,7 +43,7 @@ const B1 = { id: oid(), role: 'BOARD_MEMBER' }, B2 = { id: oid(), role: 'BOARD_M
 const K = (n: number) => BigInt(n) * 100n;
 const DAY = 86_400_000;
 let GROUP: string, CID: string, FUND: string;
-const release = jest.spyOn(MonnifyEscrowProvider.prototype, 'release');
+const release = jest.spyOn(PaystackEscrowProvider.prototype, 'release');
 
 const addEntry = (payer: string, kobo: bigint, over: Row = {}) => db.fundsEntry.rows.push({ id: oid(), groupId: GROUP, fundsMode: 'ESCROW', type: 'CONTRIBUTION', status: 'CONFIRMED', purposeType: 'SETTLEMENT_FUND', purposeId: FUND, payerUserId: payer, amountKobo: kobo, createdAt: new Date(), ...over });
 const contract = () => db.apprenticeshipContract.rows[0];
@@ -337,7 +337,7 @@ describe('release: 2 of 3 Trust Board approvals, then the money moves', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
   it('if the partner cannot start it (for example escrow is gated), nothing is lost: it goes back to waiting and can be retried by an unconflicted board member', async () => {
-    release.mockRejectedValueOnce(Object.assign(new Error('MONNIFY_POOLING_APPROVED is not enabled yet'), { status: 503 }));
+    release.mockRejectedValueOnce(Object.assign(new Error('PAYSTACK_POOLING_APPROVED is not enabled yet'), { status: 503 }));
     await approveRelease(B1, rid, { approve: true });
     await expect(approveRelease(B2, rid, { approve: true })).rejects.toThrow('not enabled yet');
     expect(rel()).toMatchObject({ status: 'AWAITING_APPROVALS' });

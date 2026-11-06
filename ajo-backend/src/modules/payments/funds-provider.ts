@@ -2,8 +2,8 @@ import { FundsEntry, FundsMode, FundsPurpose } from '@prisma/client';
 import { prisma } from '../../lib/prisma';
 import { HttpError } from '../../lib/errors';
 
-// Every money-moving feature calls ONLY this interface, never Monnify or bank logic directly.
-// ESCROW  -> MonnifyEscrowProvider: Monnify collects, the app tracks, Monnify disburses after the required approvals.
+// Every money-moving feature calls ONLY this interface, never Paystack or bank logic directly.
+// ESCROW  -> PaystackEscrowProvider: Paystack collects into its merchant balance; the app tracks and disburses after approvals.
 // COLLECTOR_CUSTODY -> CollectorCustodyProvider: members pay the collector's own bank account; the app is a ledger and never moves money.
 
 export interface CollectInput {
@@ -36,7 +36,7 @@ export interface ReleaseInput {
   recipientUserId: string;
   amountKobo: bigint;
   note?: string;
-  // Escrow: where Monnify sends the money
+  // Escrow: where Paystack sends the money
   destination?: { bankCode: string; accountNumber: string; accountName?: string };
   // Custody
   facilitatorAccountId?: string;
@@ -96,7 +96,7 @@ export const entryRef = (id: string) => `FE-${id.slice(-6).toUpperCase()}`;
 
 // Providers are imported lazily to avoid a cycle: they import the helpers above.
 export async function getFundsProvider(mode: FundsMode): Promise<FundsProvider> {
-  if (mode === 'ESCROW') return new (await import('./monnify-escrow.provider')).MonnifyEscrowProvider();
+  if (mode === 'ESCROW') return new (await import('./paystack-escrow.provider')).PaystackEscrowProvider();
   if (mode === 'COLLECTOR_CUSTODY') return new (await import('./collector-custody.provider')).CollectorCustodyProvider();
   throw new HttpError(500, 'Unknown funds mode');
 }

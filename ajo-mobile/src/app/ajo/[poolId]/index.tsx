@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { Linking, Text, View } from 'react-native';
+import { useEffect, useState } from 'react';
+import { AppState, Linking, Text, View } from 'react-native';
 import { Alert } from '../../../components/feedback';
 import { Stack, useLocalSearchParams, useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -18,14 +18,14 @@ interface Slot {
   id: string; payoutOrder: number; recipientId: string; recipientName: string; payoutDate: string; status: 'SCHEDULED' | 'READY' | 'COMPLETED' | 'DISPUTED';
   contributionsCount: number; verifiedCount: number; receiptUrl: string | null; netPayout: number; payoutMethod: string | null; payoutRef: string | null; recipientConfirmedAt: string | null;
 }
-interface Mine { id: string; scheduleId: string; amount: number; paidAmount: number; pendingAmount: number; remaining: number; status: string; dueAt: string; fineAmount: number }
+interface Mine { id: string; scheduleId: string; amount: number; paidAmount: number; pendingAmount: number; remaining: number; status: string; dueAt: string; fineAmount: number; payments?: { id: string; amount: number; checkoutUrl: string | null }[] }
 interface Swap { id: string; requesterId: string; peerId: string; scheduleAId: string; scheduleBId: string; status: 'PENDING_PEER' | 'PENDING_COLLECTOR'; reason?: string }
 interface PoolData {
   pool: { id: string; title: string; amountPerMember: number; cycleFrequency: string; status: string; rulesText?: string; lateFeeAmount: number; graceDays: number; isCollector: boolean; group: { id: string; name: string; currency: string; fundsMode?: FundsMode } };
   schedule: Slot[]; myContributions: Mine[]; rulesAccepted: boolean; pendingSwaps: Swap[]; openDisputes: number;
   funds: { heldByCollector: number; totalIn: number; totalOut: number; stillExpected: number; lastAttestation?: { mismatch: number; stale: boolean } | null };
 }
-interface PaymentRow { id: string; amount: number; method: Method; status: 'PENDING' | 'VERIFIED' | 'REJECTED'; proofUrl: string | null; reference: string | null; rejectReason?: string }
+interface PaymentRow { id: string; amount: number; method: Method | 'PAYSTACK'; status: 'PENDING' | 'VERIFIED' | 'REJECTED'; proofUrl: string | null; reference: string | null; rejectReason?: string }
 interface Row { id: string; contributorId: string; contributorName: string; assisted: boolean; amount: number; paidAmount: number; remaining: number; status: string; covered: boolean; payments: PaymentRow[] }
 
 const fmtDate = (d: string) => format(new Date(d), 'EEE, d MMM yyyy');
@@ -62,6 +62,19 @@ export default function AjoPool() {
     queryKey: ['contribs', open], enabled: !!open,
     queryFn: async () => (await api.get<{ contributions: Row[] }>(`/ajo/schedules/${open}/contributions`)).data.contributions,
   });
+
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'active') {
+        qc.invalidateQueries({ queryKey: ['ajo', poolId] });
+        qc.invalidateQueries({ queryKey: ['contribs'] });
+        qc.invalidateQueries({ queryKey: ['ledger'] });
+        qc.invalidateQueries({ queryKey: ['my-ajo'] });
+      }
+    });
+    return () => subscription.remove();
+  }, [poolId, qc]);
+
   if (isLoading || !data) return <Loading />;
 
   const { pool, schedule, myContributions, funds } = data;
@@ -84,6 +97,15 @@ export default function AjoPool() {
 
   // ── actions ──
   const submitPayment = (c: Mine) => guard(async () => {
+    if (pool.group.fundsMode === 'ESCROW') {
+      const { data: checkout } = await api.post<{ checkoutUrl: string }>('/ajo/contributions/checkout', {
+        contributionId: c.id,
+        amount: Number(amount) || c.remaining,
+      });
+      reset();
+      await Linking.openURL(checkout.checkoutUrl);
+      return;
+    }
     const body = { contributionId: c.id, amount: Number(amount) || c.remaining, method, reference: reference.trim() || undefined };
     if (file) await api.post('/ajo/contributions/record', { ...body, proofUrl: await uploadFile(file) });
     else { const r = await postOrQueue('post', '/ajo/contributions/record', body, 'payment'); if (r.queued) Alert.alert(t('queued')); }
@@ -118,6 +140,9 @@ export default function AjoPool() {
 
   const myScheduled = schedule.find((x) => x.recipientId === user?.id && x.status === 'SCHEDULED' && x.verifiedCount === 0);
   const slotName = (id: string) => schedule.find((x) => x.id === id);
+  const pendingPaystack = myContributions
+    .flatMap((c) => c.payments ?? [])
+    .filter((p): p is { id: string; amount: number; checkoutUrl: string } => typeof p.checkoutUrl === 'string');
 
   return (
     <Screen>
@@ -164,6 +189,13 @@ export default function AjoPool() {
       })}
 
       {/* What I owe */}
+      {pendingPaystack.map((p) => (
+        <Card key={p.id} style={{ borderColor: colors.accent, borderWidth: 2 }}>
+          <Text style={s.h3}>Paystack payment awaiting completion</Text>
+          <Text style={s.body}>{money(p.amount, cur)}</Text>
+          <Button title="Continue payment" variant="accent" onPress={() => Linking.openURL(p.checkoutUrl).catch((e: unknown) => Alert.alert('Error', errMsg(e)))} />
+        </Card>
+      ))}
       {due.map((c) => (
         <Card key={c.id} style={{ borderColor: c.status === 'MISSED' ? colors.warning : colors.accent, borderWidth: 2 }}>
           <Text style={s.h3}>{c.status === 'MISSED' ? '⚠️ Missed payment' : 'Payment due'}</Text>
@@ -247,11 +279,20 @@ export default function AjoPool() {
           <View style={{ gap: 10 }}>
             <LedgerNotice mode={pool.group.fundsMode} />
             <Field label={`${t('amount')} (${money(sheet.contribution.remaining, cur)} still owed: you may pay part now)`} value={amount} onChangeText={setAmount} keyboardType="numeric" />
-            <Text style={[s.body, { fontWeight: '600' }]}>{t('method')}</Text>
-            <Chips value={method} onChange={setMethod} options={[{ value: 'TRANSFER', label: t('transfer') }, { value: 'CASH', label: t('cash') }]} />
-            <Field label={t('reference')} value={reference} onChangeText={setReference} />
-            <Button title={file ? `📎 ${file.name}` : t('payProof')} variant="outline" onPress={pickProof} />
-            <Button title={t('iHavePaid')} loading={busy} disabled={!(Number(amount) > 0)} onPress={() => submitPayment(sheet.contribution)} />
+            {pool.group.fundsMode === 'ESCROW' ? (
+              <>
+                <Text style={s.muted}>Pay securely with Paystack. Your savings contribution is confirmed automatically after payment verification.</Text>
+                <Button title="Continue to Paystack" variant="accent" loading={busy} disabled={!(Number(amount) > 0)} onPress={() => submitPayment(sheet.contribution)} />
+              </>
+            ) : (
+              <>
+                <Text style={[s.body, { fontWeight: '600' }]}>{t('method')}</Text>
+                <Chips value={method} onChange={setMethod} options={[{ value: 'TRANSFER', label: t('transfer') }, { value: 'CASH', label: t('cash') }]} />
+                <Field label={t('reference')} value={reference} onChangeText={setReference} />
+                <Button title={file ? `📎 ${file.name}` : t('payProof')} variant="outline" onPress={pickProof} />
+                <Button title={t('iHavePaid')} loading={busy} disabled={!(Number(amount) > 0)} onPress={() => submitPayment(sheet.contribution)} />
+              </>
+            )}
           </View>
         )}
       </Sheet>

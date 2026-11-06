@@ -1,4 +1,5 @@
 import { CycleFrequency, PaymentMethod } from '@prisma/client';
+import crypto from 'crypto';
 import { prisma } from '../../lib/prisma';
 import { HttpError } from '../../lib/errors';
 import { assertGroupAdmin } from '../../lib/access';
@@ -12,6 +13,8 @@ import { addEntry, getLedger, toCsv } from '../../services/ledger.service';
 import { calculateAjoFees, DAY_MS, expandSlots, nextMemberStatus, overdueAfterGrace, payoutDateFor, remainingToPay, shuffle } from './ajo.logic';
 import { earnCommission } from '../payments/commission.service';
 import { applyPendingFundsMode } from '../payments/custody.service';
+import { assertGateOpen } from '../../config/decisions';
+import * as paystack from '../../services/paystack.service';
 export interface CreateAjoPoolParams {
   title: string;
   amountPerMember: number;
@@ -220,6 +223,89 @@ export async function recordPayment(actor: { id: string; role: string }, input: 
   return { payment, contributionVerified: false, readyForPayout: false };
 }
 
+/** Starts hosted Paystack checkout for a member's Ajo savings contribution. */
+export async function recordPaystackPayment(actor: { id: string; role: string }, input: { contributionId: string; amount?: number }) {
+  const contribution = await loadContribution(input.contributionId);
+  if (contribution.contributorId !== actor.id) throw new HttpError(403, 'You can only pay your own contribution');
+  if (contribution.ajoPool.group.fundsMode !== 'ESCROW') throw new HttpError(409, 'Paystack checkout is only available for escrow groups');
+  assertGateOpen('PAYSTACK_POOLING_APPROVED');
+  if (contribution.status === 'VERIFIED') throw new HttpError(409, 'This contribution is already fully paid');
+
+  const pending = contribution.payments.filter((p) => p.status === 'PENDING').reduce((sum, p) => sum + p.amount, 0);
+  const remaining = remainingToPay(contribution.amount, contribution.paidAmount, pending);
+  const amount = round2(input.amount ?? remaining);
+  if (!(amount > 0) || amount > remaining + 0.001) throw new HttpError(400, `Amount must be between 0 and ${remaining}`);
+  if (!contribution.contributor.email) throw new HttpError(400, 'Add an email address to your account before paying with Paystack');
+
+  const reference = `AJO-${Date.now().toString(36)}-${crypto.randomBytes(6).toString('hex')}`.toUpperCase();
+  const payment = await prisma.contributionPayment.create({
+    data: { contributionId: contribution.id, ajoPoolId: contribution.ajoPoolId, amount, method: 'PAYSTACK', reference, recordedById: actor.id },
+  });
+  try {
+    const checkout = await paystack.initializeTransaction(BigInt(Math.round(amount * 100)), contribution.contributor.fullName, contribution.contributor.email, reference, {
+      purpose: 'AJO_SAVINGS',
+      contributionId: contribution.id,
+      ajoPoolId: contribution.ajoPoolId,
+    });
+    await prisma.contributionPayment.update({ where: { id: payment.id }, data: { checkoutUrl: checkout.checkoutUrl } });
+    return { paymentId: payment.id, paymentReference: reference, checkoutUrl: checkout.checkoutUrl };
+  } catch {
+    await prisma.contributionPayment.update({ where: { id: payment.id }, data: { status: 'REJECTED', rejectReason: 'Checkout could not be started. Please try again.', verifiedAt: new Date() } });
+    throw new HttpError(502, 'The payment service could not start this payment. Please try again.');
+  }
+}
+
+/** Verifies a Paystack charge and applies it to the existing Ajo contribution and ledger exactly once. */
+export async function recordPaystackAjoPayment(reference: string): Promise<'RECORDED' | 'DUPLICATE' | 'UNKNOWN' | 'NOT_PAID' | 'AMOUNT_MISMATCH'> {
+  const payment = await prisma.contributionPayment.findFirst({ where: { reference, method: 'PAYSTACK' } });
+  if (!payment) return 'UNKNOWN';
+  if (payment.status === 'VERIFIED') {
+    await settleContribution(payment.contributionId);
+    return 'DUPLICATE';
+  }
+  if (payment.status !== 'PENDING') return 'UNKNOWN';
+
+  const live = await paystack.verifyTransaction(reference);
+  if (String(live.status).toLowerCase() !== 'success') return 'NOT_PAID';
+  if (
+    live.reference !== reference ||
+    live.currency !== 'NGN' ||
+    !Number.isSafeInteger(live.amount) ||
+    live.amount !== Math.round(payment.amount * 100)
+  ) {
+    await prisma.contributionPayment.updateMany({ where: { id: payment.id, status: 'PENDING' }, data: { status: 'REJECTED', rejectReason: 'Paystack payment amount or currency did not match.', verifiedAt: new Date() } });
+    return 'AMOUNT_MISMATCH';
+  }
+
+  const contribution = await loadContribution(payment.contributionId);
+  const claimed = await prisma.$transaction(async (db) => {
+    const result = await db.contributionPayment.updateMany({
+      where: { id: payment.id, status: 'PENDING' },
+      data: { status: 'VERIFIED', verifiedAt: new Date() },
+    });
+    if (result.count === 0) return false;
+    await db.ledgerEntry.create({
+      data: {
+        ajoPoolId: payment.ajoPoolId,
+        direction: 'IN',
+        type: 'CONTRIBUTION',
+        amount: round2(payment.amount),
+        note: `${contribution.contributor.fullName} · paystack`,
+        refId: payment.id,
+        createdById: contribution.contributorId,
+      },
+    });
+    return true;
+  });
+  if (!claimed) return 'DUPLICATE';
+
+  await audit(contribution.contributorId, 'PAYMENT_RECORDED_VERIFIED', 'ContributionPayment', payment.id, { amount: payment.amount, method: 'PAYSTACK' });
+  const done = await settleContribution(contribution.id);
+  const message = `ÀJỌ: your Paystack payment of ${naira(payment.amount, contribution.ajoPool.group.currency)} for ${contribution.ajoPool.title} was received${done.verified ? ' and your contribution is fully paid' : '. A balance remains'}.`;
+  await safeSmsAndEmail(contribution.contributor.phoneNumber, contribution.contributor.email, 'ÀJỌ savings payment received', message);
+  return 'RECORDED';
+}
+
 /** Recomputes verified totals for a contribution; marks it VERIFIED when fully paid and the schedule READY when all are. */
 async function settleContribution(contributionId: string) {
   const c = await loadContribution(contributionId);
@@ -322,7 +408,7 @@ export async function recordPayout(collectorId: string, scheduleId: string, inpu
   try {
     receiptUrl = await generateAjoReceipt({
       poolTitle: pool.title, cycleNumber: s.payoutOrder, recipientName: s.recipient.fullName, totalCollected, platformFee, collectorFee, netPayout,
-      monnifyRef: input.reference ?? `ÀJỌ-${scheduleId.slice(-8).toUpperCase()}`, payoutDate: paidOutAt, groupName: pool.group.name,
+      payoutRef: input.reference ?? `ÀJỌ-${scheduleId.slice(-8).toUpperCase()}`, payoutDate: paidOutAt, groupName: pool.group.name,
     });
     await prisma.ajoRotationSchedule.update({ where: { id: scheduleId }, data: { receiptUrl } });
   } catch (e) {

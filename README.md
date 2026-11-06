@@ -1,7 +1,8 @@
 # ÀJỌ: Community Co-operative
 
-Facilitator model: the **collector (Baba Àlàjọ) holds the money**. ÀJỌ records, verifies and shows every payment
-(ledger, receipts, collector balance statements). The platform never holds or moves customer funds.
+Default facilitator model: the **collector (Baba Àlàjọ) holds the money**. ÀJỌ records, verifies and shows every payment
+(ledger, receipts, collector balance statements). An optional Paystack-powered collection/transfer mode is gated and
+settles into the merchant's Paystack balance; it is not a segregated escrow facility (see launch requirements below).
 
 | Folder | What |
 |---|---|
@@ -53,5 +54,8 @@ The web and mobile apps use email-address/password registration and sign-in (pas
 ## Needs your accounts before launch
 - **Termii** (SMS), set `TERMII_API_KEY`.
 - **USSD**: a provider such as Africa's Talking. Point its callback at `POST /api/ussd?key=<WEBHOOK_SECRET>`; inbound SMS at `/api/sms/inbound?key=…`.
+- **Paystack**: set `PAYSTACK_SECRET_KEY` and optionally `PAYSTACK_CALLBACK_URL` (defaults to `PUBLIC_BASE_URL/api/payments/callback/paystack`). In the Paystack dashboard register the webhook as `https://theccajo.com/api/payments/webhook/paystack` and subscribe to `charge.success`, `transfer.success`, `transfer.failed`, and `transfer.reversed`. Use the production API host `https://api.paystack.co`; the callback is `https://theccajo.com/api/payments/callback/paystack`. Ensure the account supports NGN transfers and has sufficient available balance. Transfer recipients and transfers are submitted individually; a batch can partially complete.
+- **Ajo savings deposits**: for escrow groups, members start hosted Paystack checkout from the contribution screen. The callback and `charge.success` webhook verify and record the payment against the existing Ajo contribution and ledger; collector-custody groups retain their manual transfer/cash declaration flow. To test production checkout without opening live charges, set `PAYSTACK_TEST_MODE=true` with a Paystack `sk_test_` secret key. Live checkout remains unavailable until `PAYSTACK_POOLING_APPROVED=true` after merchant-use and custody approval.
+- **Important funds limitation**: Paystack payments settle into the merchant's Paystack balance, and its Transfers API pays out from that balance. This is not a segregated or regulated escrow facility. The app's ledger and approval workflow do not change that legal/custody model. Keep `PAYSTACK_POOLING_APPROVED=false` until Paystack and counsel explicitly confirm that the intended pooled savings/settlement use and payout structure are permitted; enabling this gate does not itself create escrow. Transfers may also remain pending when Paystack requires OTP authorization; configure the Paystack account's transfer authorization workflow before enabling automated payouts.
 - Yorùbá / Hausa / Igbo texts are drafts: have native speakers review `ajo-backend/src/lib/i18n.ts` and `ajo-mobile/src/i18n.ts`.
 - Approve collectors and suppliers via the admin endpoints (`PATCH /api/auth/admin/collectors/:id/approve`, `PATCH /api/ccgb/admin/suppliers/:id/approve`).

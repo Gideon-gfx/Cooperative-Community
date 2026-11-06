@@ -43,10 +43,13 @@ api.interceptors.response.use(
 
 export const errMsg = (e: unknown): string => {
   if (axios.isAxiosError(e)) {
-    const data = e.response?.data as { error?: string } | undefined;
-    if (data?.error) return data.error.replace(/^PIN_REQUIRED:\s*/, '');
+    const data = e.response?.data as { error?: string; message?: string } | undefined;
+    const detail = data?.error ?? data?.message;
+    if (detail) return detail.replace(/^PIN_REQUIRED:\s*/, '');
     if (!e.response) return `Cannot reach the server at ${API_URL}. Is the backend running on the same Wi‑Fi?`;
+    return `The server returned an error (${e.response.status}). Please try again.`;
   }
+  if (e instanceof Error && e.message.trim()) return e.message;
   return 'Something went wrong. Please try again.';
 };
 
