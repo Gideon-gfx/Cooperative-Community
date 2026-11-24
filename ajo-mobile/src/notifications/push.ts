@@ -1,8 +1,8 @@
 import Constants from 'expo-constants';
 import * as Notifications from 'expo-notifications';
-import * as SecureStore from 'expo-secure-store';
 import { Linking, Platform } from 'react-native';
 import { api } from '../api/client';
+import { secureStorage } from '../storage/secureStorage';
 
 const PUSH_TOKEN_KEY = 'ajo_expo_push_token';
 
@@ -29,7 +29,7 @@ export async function registerIosPushNotifications(): Promise<string | null> {
   }
 
   const token = (await Notifications.getExpoPushTokenAsync({ projectId })).data;
-  const previousToken = await SecureStore.getItemAsync(PUSH_TOKEN_KEY);
+  const previousToken = await secureStorage.getItemAsync(PUSH_TOKEN_KEY);
   if (previousToken && previousToken !== token) {
     try {
       await api.delete('/push/token', { data: { token: previousToken } });
@@ -39,12 +39,12 @@ export async function registerIosPushNotifications(): Promise<string | null> {
   }
 
   await api.post('/push/token', { token });
-  await SecureStore.setItemAsync(PUSH_TOKEN_KEY, token);
+  await secureStorage.setItemAsync(PUSH_TOKEN_KEY, token);
   return token;
 }
 
 export async function unregisterPushNotifications(): Promise<void> {
-  const token = await SecureStore.getItemAsync(PUSH_TOKEN_KEY);
+  const token = await secureStorage.getItemAsync(PUSH_TOKEN_KEY);
   if (!token) return;
 
   try {
@@ -52,6 +52,6 @@ export async function unregisterPushNotifications(): Promise<void> {
   } catch (error) {
     console.error('[notifications] Could not unregister the push token:', error instanceof Error ? error.message : error);
   } finally {
-    await SecureStore.deleteItemAsync(PUSH_TOKEN_KEY);
+      await secureStorage.deleteItemAsync(PUSH_TOKEN_KEY);
   }
 }

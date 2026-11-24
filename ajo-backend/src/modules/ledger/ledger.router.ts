@@ -94,6 +94,15 @@ ledgerRouter.post('/:id/adjust', roleGuard(['ADMIN']), async (req, res) => {
 });
 
 /** What I have paid or been paid, with my confirmed totals per purpose derived from the ledger. */
+ledgerRouter.get('/mine/recent', async (req, res) => {
+  const entries = await prisma.fundsEntry.findMany({
+    where: { OR: [{ payerUserId: req.user!.id }, { counterpartyUserId: req.user!.id }] },
+    orderBy: { createdAt: 'desc' },
+    take: 5,
+  });
+  res.json({ entries: entries.map(serializeEntry) });
+});
+
 ledgerRouter.get('/mine', async (req, res) => {
   const me = req.user!.id;
   const entries = await prisma.fundsEntry.findMany({ where: { OR: [{ payerUserId: me }, { counterpartyUserId: me }] }, orderBy: { createdAt: 'desc' }, take: 100 });

@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
-import { Alert, Text, View, type HostInstance } from 'react-native';
-import { captureRef } from 'react-native-view-shot';
+import { Alert, Platform, Text, View, type HostInstance } from 'react-native';
+import { captureRef } from '../platform/captureRef';
 import * as Sharing from 'expo-sharing';
 import { useQuery } from '@tanstack/react-query';
 import { api, errMsg } from '../api/client';
@@ -30,6 +30,12 @@ export function ReferralCard() {
     if (!shareCard.current || !code) return;
     setSharing(true);
     try {
+      if (Platform.OS === 'web') {
+        const shareText = `Join me on ÀJỌ with referral code ${code}`;
+        if (navigator.share) await navigator.share({ title: 'Join me on ÀJỌ', text: shareText, url: window.location.origin });
+        else await navigator.clipboard.writeText(`${shareText} · ${window.location.origin}`);
+        return;
+      }
       const uri = await captureRef(shareCard.current, { format: 'png', quality: 1 });
       if (!(await Sharing.isAvailableAsync())) throw new Error('Sharing is not available on this device');
       await Sharing.shareAsync(uri, { dialogTitle: t('ib_refShare'), mimeType: 'image/png', UTI: 'public.png' });

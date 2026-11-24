@@ -30,8 +30,12 @@ import { UPLOAD_ROOT } from './services/storage.service';
 
 const app = express();
 const webRoot = path.resolve(__dirname, '../public');
+const mobileWebRoot = path.join(webRoot, 'app');
 app.set('trust proxy', 1);
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } })); // uploaded files are loaded by the apps
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
+  contentSecurityPolicy: { directives: { connectSrc: ["'self'", 'https://theccajo.com'] } },
+})); // uploaded files are loaded by the apps
 app.use('/files', express.static(UPLOAD_ROOT));
 app.use(cors());
 // The raw body is kept for the Paystack webhook: its HMAC signature is computed over the exact bytes received.
@@ -73,10 +77,16 @@ app.use('/api/disputes', disputesRouter);
 app.use('/api/users', usersRouter);
 app.use('/api/push', pushRouter);
 app.use('/api', ussdRouter); // /api/ussd and /api/sms/inbound (provider webhooks)
+app.use('/app', express.static(mobileWebRoot, { index: false, redirect: false }));
 app.use(express.static(webRoot, { index: false }));
 app.get('/{*path}', (req, res, next) => {
   if (req.path === '/api' || req.path.startsWith('/api/') || req.path === '/files' || req.path.startsWith('/files/')) {
     return next();
+  }
+  if (req.path === '/app' || req.path.startsWith('/app/')) {
+    return res.sendFile(path.join(mobileWebRoot, 'index.html'), (error) => {
+      if (error) next(error);
+    });
   }
   res.sendFile(path.join(webRoot, 'index.html'), (error) => {
     if (error) next(error);

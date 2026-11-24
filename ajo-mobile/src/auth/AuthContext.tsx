@@ -1,9 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
-import * as SecureStore from 'expo-secure-store';
 import { setToken, setUnauthorizedHandler, TOKEN_KEY, USER_KEY } from '../api/client';
 import { translate, type Lang } from '../i18n';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { unregisterPushNotifications } from '../notifications/push';
+import { secureStorage } from '../storage/secureStorage';
 
 const GUEST_LANG_KEY = 'ajo_guest_lang';
 
@@ -45,7 +45,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     await unregisterPushNotifications();
-    await Promise.all([SecureStore.deleteItemAsync(TOKEN_KEY), SecureStore.deleteItemAsync(USER_KEY)]);
+    await Promise.all([secureStorage.deleteItemAsync(TOKEN_KEY), secureStorage.deleteItemAsync(USER_KEY)]);
     setToken(null);
     setUser(null);
   }, []);
@@ -54,7 +54,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setUnauthorizedHandler(() => setUser(null));
     (async () => {
       try {
-        const [t, u, g] = await Promise.all([SecureStore.getItemAsync(TOKEN_KEY), SecureStore.getItemAsync(USER_KEY), AsyncStorage.getItem(GUEST_LANG_KEY)]);
+        const [t, u, g] = await Promise.all([secureStorage.getItemAsync(TOKEN_KEY), secureStorage.getItemAsync(USER_KEY), AsyncStorage.getItem(GUEST_LANG_KEY)]);
         if (g) setGuestLangState(g as Lang);
         if (t && u) { setToken(t); setUser(JSON.parse(u)); }
       } catch { /* treat as logged out */ }
@@ -63,14 +63,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = async (t: string, u: User) => {
-    await Promise.all([SecureStore.setItemAsync(TOKEN_KEY, t), SecureStore.setItemAsync(USER_KEY, JSON.stringify(u))]);
+    await Promise.all([secureStorage.setItemAsync(TOKEN_KEY, t), secureStorage.setItemAsync(USER_KEY, JSON.stringify(u))]);
     setToken(t);
     setUser(u);
   };
   const updateUser = async (patch: Partial<User>) => {
     if (!user) return;
     const next = { ...user, ...patch };
-    await SecureStore.setItemAsync(USER_KEY, JSON.stringify(next));
+    await secureStorage.setItemAsync(USER_KEY, JSON.stringify(next));
     setUser(next);
   };
 

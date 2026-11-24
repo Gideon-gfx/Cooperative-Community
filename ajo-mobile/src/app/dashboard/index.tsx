@@ -1,7 +1,10 @@
+import { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
-import { api, money } from '../../api/client';
+import { Ionicons } from '@expo/vector-icons';
+import { format } from 'date-fns';
+import { api, errMsg, money } from '../../api/client';
 import { useAuth } from '../../auth/AuthContext';
 import { Button, Card, Loading, Screen, StatusBadge, s } from '../../components/ui';
 import { ReadAloud, SectionTitle } from '../../components/widgets';
@@ -12,15 +15,38 @@ import { colors, fonts, TAP } from '../../theme';
 
 
 const initials = (name?: string) => (name ?? '').split(' ').filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('');
+const transactionTypes: Record<string, string> = {
+  CONTRIBUTION: 'Contribution',
+  RELEASE: 'Payout',
+  REFUND: 'Refund',
+  COMMISSION: 'Commission',
+  ADJUSTMENT: 'Adjustment',
+};
+const transactionPurposes: Record<string, string> = {
+  AJO: 'Àjọ savings',
+  CCGB: 'Food pool',
+  SETTLEMENT_FUND: 'Apprenticeship fund',
+};
+interface Transaction {
+  id: string;
+  type: string;
+  purposeType: string;
+  amount: string;
+  status: string;
+  createdAt: string;
+}
+const transactionDate = (date: string) => format(new Date(date), 'd MMM yyyy');
 
 // Ilé: who you are, what needs you today, and your groups.
 export default function Home() {
   const { user, t } = useAuth();
   const router = useRouter();
+  const [amountsVisible, setAmountsVisible] = useState(true);
 
   const ajo = useNotices();
   const groups = useQuery({ queryKey: ['my-groups'], queryFn: async () => (await api.get<{ groups: { id: string; name: string; adminId: string }[] }>('/groups/mine')).data.groups });
   const profile = useQuery({ queryKey: ['profile'], queryFn: async () => (await api.get<{ user: { walletBalance: number; hasPin: boolean }; trust: { label: string; onTimePct: number } }>('/auth/profile')).data });
+  const transactions = useQuery({ queryKey: ['my-transactions'], queryFn: async () => (await api.get<{ entries: Transaction[] }>('/ledger/mine/recent')).data.entries });
 
   const consents = useQuery({ queryKey: ['consent-mine'], queryFn: async () => (await api.get<{ required: { type: string; groupId: string | null; reason: string }[] }>('/consent/mine')).data.required });
   if (ajo.isLoading && groups.isLoading) return <Loading />;
@@ -49,10 +75,43 @@ export default function Home() {
       </View>
 
       <Card style={{ backgroundColor: colors.cocoaNight, borderColor: colors.cocoaNight }}>
-        <Text style={{ color: colors.cream, fontFamily: fonts.body, fontSize: 14 }}>{t('wallet')}</Text>
-        <Text style={{ color: colors.gold, fontFamily: fonts.mono, fontSize: 32 }}>{money(profile.data?.user.walletBalance ?? 0)}</Text>
+        <View style={s.row}>
+          <Text style={{ color: colors.cream, fontFamily: fonts.body, fontSize: 14 }}>{t('wallet')}</Text>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={amountsVisible ? 'Hide balance and transaction amounts' : 'Show balance and transaction amounts'}
+            onPress={() => setAmountsVisible((visible) => !visible)}
+            style={{ minWidth: TAP, minHeight: TAP, alignItems: 'center', justifyContent: 'center' }}
+          >
+            <Ionicons name={amountsVisible ? 'eye-outline' : 'eye-off-outline'} size={22} color={colors.cream} />
+          </Pressable>
+        </View>
+        <Text style={{ color: colors.gold, fontFamily: fonts.mono, fontSize: 32 }}>
+          {amountsVisible ? money(profile.data?.user.walletBalance ?? 0) : '••••••'}
+        </Text>
         <View style={{ flexDirection: 'row', gap: 6, marginTop: 4 }}><StatusBadge status={user?.memberStatus ?? 'CLEAN'} /></View>
       </Card>
+
+      <SectionTitle>Recent transactions</SectionTitle>
+      {transactions.isLoading && <Loading />}
+      {transactions.isError && <Text style={s.muted}>{errMsg(transactions.error)}</Text>}
+      {transactions.data?.length === 0 && <Text style={s.muted}>No transactions recorded yet.</Text>}
+      {transactions.data?.slice(0, 5).map((entry) => (
+        <Card key={entry.id} style={{ paddingVertical: 10 }}>
+          <View style={s.row}>
+            <View style={{ flex: 1, gap: 3 }}>
+              <Text style={s.h3}>{transactionTypes[entry.type] ?? entry.type}</Text>
+              <Text style={s.muted}>{transactionPurposes[entry.purposeType] ?? entry.purposeType} · {transactionDate(entry.createdAt)}</Text>
+            </View>
+            <View style={{ alignItems: 'flex-end', gap: 3 }}>
+              <Text style={{ fontFamily: fonts.mono, fontSize: 17, color: colors.cocoa }}>
+                {amountsVisible ? money(entry.amount) : '••••'}
+              </Text>
+              <Text style={s.muted}>{entry.status}</Text>
+            </View>
+          </View>
+        </Card>
+      ))}
 
       {firstDue && (
         <Pressable onPress={() => router.push(`/ajo/${firstDue.poolId}`)}>

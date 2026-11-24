@@ -7,8 +7,8 @@ settles into the merchant's Paystack balance; it is not a segregated escrow faci
 | Folder | What |
 |---|---|
 | `ajo-backend` | Express + TypeScript + Prisma (MongoDB). API, cron jobs, USSD/SMS webhooks |
-| `ajo-mobile` | Expo (React Native) app, runs in Expo Go |
-| `ajo-web` | Early React web client (not updated for the facilitator flows) |
+| `ajo-mobile` | Expo (React Native) app, also exported as the full web app at `/app` |
+| `ajo-web` | Public website and entry point for the shared web app |
 
 ## Run it
 ```
@@ -17,8 +17,11 @@ cd ajo-backend && cp .env.example .env   # set DATABASE_URL, JWT_SECRET
 npm run migrate        # prisma db push: creates collections + unique indexes
 npm run dev            # API on :4000
 
-cd ajo-mobile && npx expo start --port 8082   # scan with Expo Go (same Wi‑Fi)
+cd ajo-mobile && npm run web                  # full app in a browser on :8082
 ```
+The public website's **Log in** button opens the shared mobile/web app. For local browser development,
+run `npm run web` from `ajo-mobile`; the web client connects to the API on port 4000. `npm run build`
+from `ajo-backend` builds the public site and exports the full Expo app to `/app`.
 SMS delivery for notifications and account recovery requires `TERMII_API_KEY`. Account creation does not send a phone verification code.
 Email delivery uses configured SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`) or Resend (`RESEND_API_KEY`, `MAIL_FROM`). Welcome, password-reset, and transactional emails use the ÀJỌ branded template.
 
@@ -33,8 +36,9 @@ The iOS app uses bundle ID `com.cooperativecommunity.ajo`. Push notifications ar
 due and missed contributions, payout confirmations, payouts ready to record, and member payments awaiting verification.
 The backend stores each signed-in device's Expo push token and removes tokens reported as unregistered by Expo.
 Production mobile builds use `https://theccajo.com/api`; local development uses the Expo host and port 4000 unless
-`EXPO_PUBLIC_API_URL` is set. The EAS `preview` profile explicitly uses the hosted API, so preview builds can test
-against the live Hostinger-hosted backend before production. Local development overrides do not change that profile.
+`EXPO_PUBLIC_API_URL` is set. Production web exports use the configured API URL (or their own origin if none is set).
+The EAS `preview` profile explicitly uses the hosted API, so preview builds can test against the live
+Hostinger-hosted backend before production. Local development overrides do not change that profile.
 
 Remote pushes do not work in Expo Go. From `ajo-mobile`, link the app to an Expo account/project and create a development
 build on a physical iPhone:

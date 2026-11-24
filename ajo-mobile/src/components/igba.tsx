@@ -1,7 +1,7 @@
 import { forwardRef, useContext, useImperativeHandle, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, type GestureResponderEvent, type HostInstance } from 'react-native';
 import Svg, { Circle, Path } from 'react-native-svg';
-import { captureRef } from 'react-native-view-shot';
+import { captureRef } from '../platform/captureRef';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, uploadFile } from '../api/client';
 import { useAuth } from '../auth/AuthContext';

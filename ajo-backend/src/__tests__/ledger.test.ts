@@ -9,10 +9,20 @@ const mockPrisma = {
 const sms = jest.fn();
 jest.mock('../lib/prisma', () => ({ prisma: mockPrisma }));
 jest.mock('../lib/notify', () => ({ safeSms: (...a: unknown[]) => sms(...a), safeSmsAndEmail: (...a: unknown[]) => a[0] && sms(a[0], a[3]), naira: (n: unknown) => `₦${n}` }));
+jest.mock('../middleware/auth.middleware', () => ({
+  authenticate: (req: import('express').Request, _res: import('express').Response, next: import('express').NextFunction) => {
+    req.user = { id: 'aaaaaaaaaaaaaaaaaaaaaaaa', role: 'MEMBER', phone: null };
+    next();
+  },
+  roleGuard: () => (_req: import('express').Request, _res: import('express').Response, next: import('express').NextFunction) => next(),
+}));
 
+import express from 'express';
+import { AddressInfo } from 'node:net';
 import { koboToNaira, nairaToKobo } from '../lib/kobo';
 import { CollectorCustodyProvider } from '../modules/payments/collector-custody.provider';
 import { getFundsProvider } from '../modules/payments/funds-provider';
+import { ledgerRouter } from '../modules/ledger/ledger.router';
 import { chaseUnconfirmed } from '../modules/ledger/ledger.cron';
 
 const id = (c: string) => c.repeat(24);
@@ -215,5 +225,32 @@ describe('48h chase', () => {
     mockPrisma.fundsEntry.updateMany.mockResolvedValue({ count: 0 });
     await chaseUnconfirmed(now);
     expect(sms).not.toHaveBeenCalled();
+  });
+});
+
+describe('recent personal ledger', () => {
+  it('returns only the caller’s five latest entries without calculating totals', async () => {
+    mockPrisma.fundsEntry.findMany.mockResolvedValue([entry({ status: 'CONFIRMED' })]);
+    const app = express();
+    app.use('/api/ledger', ledgerRouter);
+    const server = app.listen(0);
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+
+    try {
+      const { port } = server.address() as AddressInfo;
+      const response = await fetch(`http://127.0.0.1:${port}/api/ledger/mine/recent`);
+      const body = await response.json() as { entries: { id: string; amount: string }[] };
+
+      expect(response.status).toBe(200);
+      expect(body.entries).toEqual([expect.objectContaining({ id: ENTRY, amount: '12500.50' })]);
+      expect(mockPrisma.fundsEntry.findMany).toHaveBeenCalledWith({
+        where: { OR: [{ payerUserId: PAYER }, { counterpartyUserId: PAYER }] },
+        orderBy: { createdAt: 'desc' },
+        take: 5,
+      });
+      expect(mockPrisma.fundsEntry.groupBy).not.toHaveBeenCalled();
+    } finally {
+      await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    }
   });
 });

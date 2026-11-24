@@ -69,6 +69,7 @@ export function ProgressBar({ value, max, color = colors.orange }: { value: numb
 
 export function Screen({ children, scroll = true, padded = true, loaderButtons = false, keyboardAvoiding = false, refreshable = true }: { children: ReactNode; scroll?: boolean; padded?: boolean; loaderButtons?: boolean; keyboardAvoiding?: boolean; refreshable?: boolean }) {
   const inner = padded ? { padding: 16, gap: 14 } : undefined;
+  const webFrame = Platform.OS === 'web' ? { width: '100%' as const, maxWidth: 960, alignSelf: 'center' as const } : undefined;
   const [locked, setLocked] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const queryClient = useQueryClient();
@@ -83,7 +84,7 @@ export function Screen({ children, scroll = true, padded = true, loaderButtons =
   };
   const content = scroll
     ? <ScrollView
-        contentContainerStyle={[inner, keyboardAvoiding ? { flexGrow: 1 } : undefined]}
+        contentContainerStyle={[inner, webFrame, keyboardAvoiding ? { flexGrow: 1 } : undefined]}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         scrollEnabled={!locked}
@@ -91,7 +92,7 @@ export function Screen({ children, scroll = true, padded = true, loaderButtons =
       >
         {children}
       </ScrollView>
-    : <View style={[{ flex: 1 }, inner]}>{children}</View>;
+    : <View style={[{ flex: 1 }, inner, webFrame]}>{children}</View>;
   return (
     <ScrollLockContext.Provider value={setLocked}>
     <ButtonLoaderScope.Provider value={loaderButtons}>

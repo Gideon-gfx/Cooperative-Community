@@ -26,7 +26,8 @@
       ]
     },
     "web": {
-      "favicon": "./assets/favicon.png"
+      "favicon": "./assets/favicon.png",
+      "output": "single"
     },
     "plugins": [
       "expo-secure-store",
@@ -51,6 +52,9 @@
       "expo-sharing"
     ],
     "scheme": "ajo",
+    "experiments": {
+      "baseUrl": "/app"
+    },
     "extra": {
       "router": {},
       "eas": {

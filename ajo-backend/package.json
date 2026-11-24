@@ -4,7 +4,7 @@
   "main": "dist/server.js",
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
-    "build": "prisma generate && tsc && npm --prefix ../ajo-web ci --include=dev && npm --prefix ../ajo-web run build",
+    "build": "prisma generate && tsc && npm --prefix ../ajo-web ci --include=dev && npm --prefix ../ajo-web run build && npm --prefix ../ajo-mobile ci && npm --prefix ../ajo-mobile run build:web",
     "start": "node dist/server.js",
     "migrate": "prisma db push",
     "test": "jest --testPathIgnorePatterns=\\.int\\.test",
@@ -12,6 +12,7 @@
     "db": "node scripts/dev-db.js",
     "dev:all": "node scripts/dev-all.js",
     "seed:facilitator": "ts-node --transpile-only scripts/seed-facilitator.ts",
+    "seed:demo": "ts-node --transpile-only scripts/seed-demo.ts",
     "backfill:funds-mode": "ts-node --transpile-only scripts/backfill-funds-mode.ts"
   },
   "keywords": [],

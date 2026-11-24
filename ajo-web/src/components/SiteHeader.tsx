@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, Menu, X } from 'lucide-react';
+import { LogIn, Menu, X } from 'lucide-react';
 
 const navLinks = [
   { label: 'About', href: '#about' },
@@ -12,6 +12,9 @@ export default function SiteHeader({ homePath = '' }: { homePath?: string }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const homeHref = homePath ? `${homePath}#home` : '#home';
   const hrefFor = (href: string) => `${homePath}${href}`;
+  const appHref = import.meta.env.DEV
+    ? `${window.location.protocol}//${window.location.hostname}:8082`
+    : '/app';
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -44,9 +47,9 @@ export default function SiteHeader({ homePath = '' }: { homePath?: string }) {
       <div className="flex items-center gap-2">
         <a
           className="btn-sunrise !min-h-11 !min-w-0 !px-5 !py-2.5 !text-sm min-[813px]:inline-flex max-[812px]:hidden"
-          href={hrefFor('#download')}
+          href={`${appHref}/login`}
         >
-          Get the app <ArrowRight size={16} aria-hidden="true" />
+          Login <LogIn size={16} aria-hidden="true" />
         </a>
         <button
           type="button"
@@ -97,10 +100,10 @@ export default function SiteHeader({ homePath = '' }: { homePath?: string }) {
             ))}
             <a
               className="btn-sunrise mt-5 w-full !min-h-14 !justify-between !px-6 !text-lg"
-              href={hrefFor('#download')}
+              href={`${appHref}/login`}
               onClick={() => setMenuOpen(false)}
             >
-              Get the app <ArrowRight size={20} aria-hidden="true" />
+              Login <LogIn size={20} aria-hidden="true" />
             </a>
           </nav>
           <p className="text-center text-sm font-semibold text-cocoa-muted">Community savings and buying, made clearer.</p>

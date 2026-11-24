@@ -1,18 +1,26 @@
 import axios from 'axios';
 import Constants from 'expo-constants';
-import * as SecureStore from 'expo-secure-store';
+import { Platform } from 'react-native';
+import { secureStorage } from '../storage/secureStorage';
 
 export const TOKEN_KEY = 'ajo_token';
 export const USER_KEY = 'ajo_user';
 
 /** Explicit env/config wins; use the Expo LAN host only during development. */
 function resolveBaseUrl(): string {
-  const configuredUrl = process.env.EXPO_PUBLIC_API_URL ?? Constants.expoConfig?.extra?.apiUrl;
+  const configuredUrl = process.env.EXPO_PUBLIC_API_URL;
   if (configuredUrl) return configuredUrl.replace(/\/+$/, '');
+  const appConfigUrl = Constants.expoConfig?.extra?.apiUrl;
+
+  if (Platform.OS === 'web' && typeof window !== 'undefined') {
+    if (__DEV__) return `${window.location.protocol}//${window.location.hostname}:4000/api`;
+    return (appConfigUrl ?? `${window.location.origin}/api`).replace(/\/+$/, '');
+  }
   if (__DEV__) {
     const host = Constants.expoConfig?.hostUri?.split(':')[0] ?? 'localhost';
     return `http://${host}:4000/api`;
   }
+  if (appConfigUrl) return appConfigUrl.replace(/\/+$/, '');
   throw new Error('Production API URL is not configured. Set EXPO_PUBLIC_API_URL or expo.extra.apiUrl.');
 }
 
@@ -33,7 +41,7 @@ api.interceptors.response.use(
   (r) => r,
   async (error) => {
     if (error.response?.status === 401 && token) {
-      await Promise.all([SecureStore.deleteItemAsync(TOKEN_KEY), SecureStore.deleteItemAsync(USER_KEY)]);
+      await Promise.all([secureStorage.deleteItemAsync(TOKEN_KEY), secureStorage.deleteItemAsync(USER_KEY)]);
       setToken(null);
       onUnauthorized();
     }
@@ -46,7 +54,7 @@ export const errMsg = (e: unknown): string => {
     const data = e.response?.data as { error?: string; message?: string } | undefined;
     const detail = data?.error ?? data?.message;
     if (detail) return detail.replace(/^PIN_REQUIRED:\s*/, '');
-    if (!e.response) return `Cannot reach the server at ${API_URL}. Is the backend running on the same Wi‑Fi?`;
+    if (!e.response) return `Cannot reach the server at ${API_URL}. Check your connection and try again.`;
     return `The server returned an error (${e.response.status}). Please try again.`;
   }
   if (e instanceof Error && e.message.trim()) return e.message;
@@ -66,7 +74,13 @@ export const naira = (n: number | string) => money(n, 'NGN');
 
 export async function uploadFile(file: { uri: string; name: string; type: string }): Promise<string> {
   const fd = new FormData();
-  fd.append('file', file as unknown as Blob);
+  if (Platform.OS === 'web') {
+    const response = await fetch(file.uri);
+    if (!response.ok) throw new Error('Could not read the selected file.');
+    fd.append('file', await response.blob(), file.name);
+  } else {
+    fd.append('file', file as unknown as Blob);
+  }
   const { data } = await api.post<{ url: string }>('/uploads', fd, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 60000 });
   return data.url;
 }
