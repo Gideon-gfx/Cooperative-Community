@@ -631,6 +631,44 @@ export async function decideSwap(collectorId: string, swapId: string, approve: b
   return prisma.turnSwap.findUniqueOrThrow({ where: { id: swapId } });
 }
 
+/** Deletes an Àjọ pool and its schedule before any member has started paying. */
+export async function deleteAjoPool(user: { id: string; role: string }, poolId: string) {
+  const pool = await prisma.ajoPool.findUnique({
+    where: { id: poolId },
+    include: { group: { select: { id: true, adminId: true } } },
+  });
+  if (!pool) throw new HttpError(404, 'Pool not found');
+  if (pool.group.adminId !== user.id && user.role !== 'ADMIN') {
+    throw new HttpError(403, 'Only the pool collector can delete this pool');
+  }
+
+  const [activePayments, paidContributions, completedSchedules, ledgerCount] = await Promise.all([
+    prisma.contributionPayment.count({ where: { ajoPoolId: poolId, status: { in: ['PENDING', 'VERIFIED'] } } }),
+    prisma.ajoContribution.count({ where: { ajoPoolId: poolId, OR: [{ paidAmount: { gt: 0 } }, { status: 'VERIFIED' }, { coveredByCollector: true }] } }),
+    prisma.ajoRotationSchedule.count({ where: { ajoPoolId: poolId, status: { in: ['READY', 'COMPLETED'] } } }),
+    prisma.ledgerEntry.count({ where: { ajoPoolId: poolId } }),
+  ]);
+
+  if (activePayments > 0 || paidContributions > 0 || completedSchedules > 0 || ledgerCount > 0) {
+    throw new HttpError(400, 'Cannot delete pool after payments have started.');
+  }
+
+  await prisma.$transaction(async (tx) => {
+    await tx.contributionPayment.deleteMany({ where: { ajoPoolId: poolId } });
+    await tx.ajoContribution.deleteMany({ where: { ajoPoolId: poolId } });
+    await tx.ajoRotationSchedule.deleteMany({ where: { ajoPoolId: poolId } });
+    await tx.ajoGuarantee.deleteMany({ where: { ajoPoolId: poolId } });
+    await tx.poolAcceptance.deleteMany({ where: { ajoPoolId: poolId } });
+    await tx.turnSwap.deleteMany({ where: { ajoPoolId: poolId } });
+    await tx.fundsAttestation.deleteMany({ where: { ajoPoolId: poolId } });
+    await tx.dispute.deleteMany({ where: { ajoPoolId: poolId } });
+    await tx.ajoPool.delete({ where: { id: poolId } });
+  });
+
+  await audit(user.id, 'AJO_POOL_DELETED', 'AjoPool', poolId, { title: pool.title, groupId: pool.groupId });
+  return { deleted: true, id: poolId };
+}
+
 // ── WEEKLY DIGEST ────────────────────────────────────────────────
 
 /** One short SMS line per active pool: where the money is and who is next. Sent weekly to every member. */

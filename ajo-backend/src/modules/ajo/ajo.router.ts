@@ -9,7 +9,7 @@ import { round2 } from '../../lib/money';
 import { authenticate, roleGuard } from '../../middleware/auth.middleware';
 import { remainingToPay } from './ajo.logic';
 import {
-  acceptRules, addManualEntry, confirmReceipt, createAjoPool, decideSwap, exportPoolCsv, poolLedger, recordPaystackPayment, recordPayment, recordPayout,
+  acceptRules, addManualEntry, confirmReceipt, createAjoPool, decideSwap, deleteAjoPool, exportPoolCsv, poolLedger, recordPaystackPayment, recordPayment, recordPayout,
   rejectPayment, requestSwap, respondSwap, verifyContribution,
 } from './ajo.service';
 import { attestFunds } from '../../services/ledger.service';
@@ -117,11 +117,16 @@ ajoRouter.get('/my-pools', async (req, res) => {
   res.json({
     pools: pools.map((p) => ({
       id: p.id, title: p.title, groupName: p.group.name, currency: p.group.currency, status: p.status, amountPerMember: p.amountPerMember,
+      isCollector: p.group.adminId === userId,
       myCollectionDate: p.schedules[0]?.payoutDate ?? null,
       nextDueAt: mine.find((c) => c.ajoPoolId === p.id && c.status === 'PENDING')?.dueAt ?? null,
     })),
     notifications,
   });
+});
+
+ajoRouter.delete('/pools/:id', roleGuard(['COLLECTOR', 'ADMIN']), async (req, res) => {
+  res.json(await deleteAjoPool(req.user!, String(req.params.id)));
 });
 
 ajoRouter.get('/pools/:id', async (req, res) => {
