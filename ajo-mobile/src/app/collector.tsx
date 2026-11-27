@@ -96,6 +96,9 @@ function CreateAjoPool({ groups, onDone }: { groups: GroupRow[]; onDone: () => v
   const [rules, setRules] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const [guarantors, setGuarantors] = useState<Record<string, string>>({});
+  const [policyExpanded, setPolicyExpanded] = useState(false);
+  const [policyRead, setPolicyRead] = useState(false);
+  const [policyAccepted, setPolicyAccepted] = useState(false);
   const [busy, setBusy] = useState(false);
 
   const members = useQuery({
@@ -113,6 +116,7 @@ function CreateAjoPool({ groups, onDone }: { groups: GroupRow[]; onDone: () => v
     if (start < dateKey(new Date())) return Alert.alert('Start date cannot be before today.');
     if (isNaN(startDate.getTime())) return Alert.alert('Start date must look like 2026-11-01');
     if (!end || end < start) return Alert.alert('Choose a collection deadline on or after the start date.');
+    if (!policyRead || !policyAccepted) return Alert.alert('Policy required', 'Please read and accept the Àjọ Pool Policy before creating the pool.');
     setBusy(true);
     try {
       const { data } = await api.post('/ajo/pools/create', {
@@ -168,7 +172,66 @@ function CreateAjoPool({ groups, onDone }: { groups: GroupRow[]; onDone: () => v
         }}
         onEndChange={setEnd}
       />
-      <Button title="Create pool" loading={busy} disabled={!title.trim() || !(Number(amount) > 0) || picked.length < 2 || start < dateKey(new Date()) || !end || end < start} onPress={submit} />
+
+      {/* ── Pool Policy (must be read & checked before creating) ── */}
+      <View style={{ borderRadius: 14, borderWidth: 1.5, borderColor: policyAccepted ? colors.green : colors.border, backgroundColor: colors.card, padding: 12, gap: 10 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <Text style={[s.body, { fontWeight: '700', flex: 1 }]}>📜 Àjọ Pool Policy</Text>
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => {
+              setPolicyExpanded((v) => !v);
+              setPolicyRead(true);
+            }}
+            style={{ paddingVertical: 6, paddingHorizontal: 10, borderRadius: 8, backgroundColor: colors.primaryLight }}
+          >
+            <Text style={{ fontSize: 12, fontFamily: fonts.bodyBold, color: colors.primary }}>
+              {policyExpanded ? 'Hide policy' : policyRead ? 'Read again' : 'Read policy'}
+            </Text>
+          </Pressable>
+        </View>
+
+        {policyExpanded && (
+          <View style={{ borderRadius: 10, backgroundColor: colors.white, borderWidth: 1, borderColor: colors.border, padding: 10, gap: 6 }}>
+            <Text style={{ fontSize: 12, fontFamily: fonts.bodyBold, color: colors.text }}>Collector &amp; Pool Commitments</Text>
+            <Text style={{ fontSize: 12, fontFamily: fonts.body, color: colors.muted, lineHeight: 18 }}>
+              1. Transparent payout order: Payout order is randomized fairly and cannot be altered after the pool starts.{'\n'}
+              2. Timely disbursements: Collected funds must be disbursed to the scheduled recipient within 24 hours of round completion.{'\n'}
+              3. Clear fees &amp; penalties: Only the declared collector fee, late fee, and grace period apply—no hidden charges.{'\n'}
+              4. Member protection: Flagged defaulters require an approved clean guarantor before joining a pool.{'\n'}
+              5. Record keeping: All contributions and payouts are logged on the cooperative ledger and notified via SMS.
+            </Text>
+          </View>
+        )}
+
+        <Pressable
+          accessibilityRole="checkbox"
+          accessibilityState={{ checked: policyAccepted }}
+          onPress={() => {
+            if (!policyRead) {
+              setPolicyExpanded(true);
+              setPolicyRead(true);
+              return;
+            }
+            setPolicyAccepted((v) => !v);
+          }}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 36 }}
+        >
+          <View style={{
+            width: 22, height: 22, borderRadius: 6, borderWidth: 2,
+            borderColor: policyAccepted ? colors.green : colors.primary,
+            backgroundColor: policyAccepted ? colors.green : colors.white,
+            alignItems: 'center', justifyContent: 'center',
+          }}>
+            {policyAccepted && <Text style={{ color: colors.white, fontSize: 13, fontWeight: '800' }}>✓</Text>}
+          </View>
+          <Text style={[s.body, { flex: 1, fontSize: 13, fontWeight: policyAccepted ? '700' : '500', color: policyRead ? colors.text : colors.muted }]}>
+            {policyRead ? 'I have read and agree to the Àjọ Pool Policy' : 'Tap "Read policy" first, then check to agree'}
+          </Text>
+        </Pressable>
+      </View>
+
+      <Button title="Create pool" loading={busy} disabled={!title.trim() || !(Number(amount) > 0) || picked.length < 2 || start < dateKey(new Date()) || !end || end < start || !policyRead || !policyAccepted} onPress={submit} />
     </View>
   );
 }

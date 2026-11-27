@@ -1,6 +1,7 @@
 /**
  * DateRangePicker — flexible Day / Month / Year form fields for Start date
- * and Collection deadline. Works identically on web, iOS, and Android.
+ * and Collection deadline. Enforces valid month (01-12), valid days per month
+ * (including leap years), and prevents past dates.
  */
 import { useEffect, useState } from 'react';
 import { Text, TextInput, View } from 'react-native';
@@ -21,6 +22,14 @@ const todayKey = () => {
 };
 
 const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const FULL_MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December',
+];
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(year, month, 0).getDate();
+}
 
 function splitKey(key: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return { d: '', m: '', y: '' };
@@ -35,8 +44,8 @@ function buildValidKey(dStr: string, mStr: string, yStr: string): string | null 
   const y = Number(yStr);
   if (!Number.isInteger(d) || !Number.isInteger(m) || !Number.isInteger(y)) return null;
   if (m < 1 || m > 12 || d < 1 || d > 31 || y < 2000 || y > 2100) return null;
-  const dt = new Date(y, m - 1, d);
-  if (dt.getFullYear() !== y || dt.getMonth() !== m - 1 || dt.getDate() !== d) return null;
+  const maxD = daysInMonth(y, m);
+  if (d > maxD) return null;
   return `${y}-${pad2(m)}-${pad2(d)}`;
 }
 
@@ -59,11 +68,11 @@ function SingleDateFields({ label, value, minKey, minErrorText, onChange }: Sing
   const [day, setDay] = useState(initial.d);
   const [month, setMonth] = useState(initial.m);
   const [year, setYear] = useState(initial.y);
+  const [inputHint, setInputHint] = useState('');
 
   // Sync if parent resets value externally (e.g. end cleared when start moves past it)
   useEffect(() => {
     if (!value) {
-      // Only clear local state if all three were previously forming a complete date
       if (buildValidKey(day, month, year)) {
         setDay('');
         setMonth('');
@@ -77,32 +86,93 @@ function SingleDateFields({ label, value, minKey, minErrorText, onChange }: Sing
       setDay(next.d);
       setMonth(next.m);
       setYear(next.y);
+      setInputHint('');
     }
   }, [value]);
 
-  const updateParts = (nextDay: string, nextMonth: string, nextYear: string) => {
+  const getMaxDaysForCurrent = (mStr: string, yStr: string) => {
+    const mNum = Number(mStr);
+    if (!mStr || !Number.isInteger(mNum) || mNum < 1 || mNum > 12) return 31;
+    const yNum = yStr.length === 4 ? Number(yStr) : new Date().getFullYear();
+    return daysInMonth(yNum, mNum);
+  };
+
+  const commit = (nextDay: string, nextMonth: string, nextYear: string) => {
     setDay(nextDay);
     setMonth(nextMonth);
     setYear(nextYear);
     const key = buildValidKey(nextDay, nextMonth, nextYear);
-    if (!key) {
-      onChange('');
-      return;
-    }
-    if (key < minKey) {
+    if (!key || key < minKey) {
       onChange('');
       return;
     }
     onChange(key);
   };
 
-  const completeInputs = day.length > 0 && month.length > 0 && year.length === 4;
+  const cleanDigits = (text: string, maxLen: number) => text.replace(/\D/g, '').slice(0, maxLen);
+
+  const handleDayChange = (raw: string) => {
+    const nextDay = cleanDigits(raw, 2);
+    if (nextDay === '00') {
+      setInputHint('Day must be between 01 and 31.');
+      return;
+    }
+    const maxD = getMaxDaysForCurrent(month, year);
+    if (nextDay && Number(nextDay) > maxD) {
+      const mNum = Number(month);
+      if (mNum >= 1 && mNum <= 12) {
+        const yLabel = year.length === 4 ? ` ${year}` : '';
+        setInputHint(`${FULL_MONTH_NAMES[mNum - 1]}${yLabel} only has ${maxD} days.`);
+      } else {
+        setInputHint('Day cannot be greater than 31.');
+      }
+      return;
+    }
+    setInputHint('');
+    commit(nextDay, month, year);
+  };
+
+  const handleMonthChange = (raw: string) => {
+    const nextMonth = cleanDigits(raw, 2);
+    if (nextMonth === '00') {
+      setInputHint('Month must be between 01 and 12.');
+      return;
+    }
+    if (nextMonth && Number(nextMonth) > 12) {
+      setInputHint('Month cannot be more than 12.');
+      return;
+    }
+    setInputHint('');
+    commit(day, nextMonth, year);
+  };
+
+  const handleYearChange = (raw: string) => {
+    const nextYear = cleanDigits(raw, 4);
+    setInputHint('');
+    commit(day, month, nextYear);
+  };
+
+  // Compute persistent validation error (e.g. typed 31 then changed month to 02, or past date)
+  const dNum = Number(day);
+  const mNum = Number(month);
+  const yNum = year.length === 4 ? Number(year) : new Date().getFullYear();
+  const maxD = mNum >= 1 && mNum <= 12 ? daysInMonth(yNum, mNum) : 31;
   const built = buildValidKey(day, month, year);
-  let error = '';
-  if (completeInputs && !built) {
-    error = 'Enter a valid calendar date.';
-  } else if (built && built < minKey) {
-    error = minErrorText;
+
+  let error = inputHint;
+  if (!error) {
+    if (month && (mNum < 1 || mNum > 12)) {
+      error = 'Month must be between 01 and 12.';
+    } else if (day && dNum < 1) {
+      error = 'Day must be at least 01.';
+    } else if (day && mNum >= 1 && mNum <= 12 && dNum > maxD) {
+      const yLabel = year.length === 4 ? ` ${yNum}` : '';
+      error = `${FULL_MONTH_NAMES[mNum - 1]}${yLabel} only has ${maxD} days.`;
+    } else if (year.length === 4 && (yNum < 2000 || yNum > 2100)) {
+      error = 'Enter a valid 4-digit year.';
+    } else if (built && built < minKey) {
+      error = minErrorText;
+    }
   }
 
   const inputStyle = (hasErr: boolean) => ({
@@ -118,8 +188,6 @@ function SingleDateFields({ label, value, minKey, minErrorText, onChange }: Sing
     textAlign: 'center' as const,
   });
 
-  const cleanDigits = (text: string, maxLen: number) => text.replace(/\D/g, '').slice(0, maxLen);
-
   return (
     <View style={{ gap: 6 }}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -134,7 +202,7 @@ function SingleDateFields({ label, value, minKey, minErrorText, onChange }: Sing
           <Text style={{ fontSize: 11, color: colors.muted, fontFamily: fonts.body }}>Day</Text>
           <TextInput
             value={day}
-            onChangeText={(t) => updateParts(cleanDigits(t, 2), month, year)}
+            onChangeText={handleDayChange}
             keyboardType="number-pad"
             maxLength={2}
             placeholder="DD"
@@ -148,7 +216,7 @@ function SingleDateFields({ label, value, minKey, minErrorText, onChange }: Sing
           <Text style={{ fontSize: 11, color: colors.muted, fontFamily: fonts.body }}>Month</Text>
           <TextInput
             value={month}
-            onChangeText={(t) => updateParts(day, cleanDigits(t, 2), year)}
+            onChangeText={handleMonthChange}
             keyboardType="number-pad"
             maxLength={2}
             placeholder="MM"
@@ -162,7 +230,7 @@ function SingleDateFields({ label, value, minKey, minErrorText, onChange }: Sing
           <Text style={{ fontSize: 11, color: colors.muted, fontFamily: fonts.body }}>Year</Text>
           <TextInput
             value={year}
-            onChangeText={(t) => updateParts(day, month, cleanDigits(t, 4))}
+            onChangeText={handleYearChange}
             keyboardType="number-pad"
             maxLength={4}
             placeholder="YYYY"
