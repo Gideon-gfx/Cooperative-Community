@@ -475,6 +475,7 @@ model AjoPool {
   currentCycleIndex Int            @default(0)
   totalMembers      Int
   startDate         DateTime
+  endDate           DateTime?
   rulesText         String?
   lateFeeAmount     Float          @default(0.00)
   graceDays         Int            @default(1)

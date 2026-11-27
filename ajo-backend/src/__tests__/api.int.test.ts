@@ -184,6 +184,12 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     expect(lookup.json).toMatchObject({ member: { id: ada.user.id, fullName: 'Ada Member' }, alreadyMember: false, requestStatus: null });
     expect((await call('GET', `/api/groups/${group.id}/member-lookup?phoneNumber=08044444444`, baba.token)).json).toMatchObject({ member: null, reason: 'NOT_REGISTERED' });
 
+    const preJoinMessage = await call('POST', `/api/groups/${group.id}/messages`, baba.token, {
+      content: 'This was sent before Ada joined',
+      messageType: 'TEXT',
+    });
+    expect(preJoinMessage.status).toBe(201);
+
     const inv = await call('POST', `/api/groups/${group.id}/invite`, baba.token, { phoneNumbers: ['08022222222', '08033333333', 'bogus'] });
     expect(inv.json).toMatchObject({ requested: 2, alreadyPending: 0, alreadyMembers: 0, unregistered: [], invalid: ['bogus'] });
     expect((await prisma.groupMember.findUnique({ where: { groupId_userId: { groupId: group.id, userId: ada.user.id } } }))).toBeNull();
@@ -199,6 +205,26 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     expect((await call('POST', `/api/groups/member-requests/${requestId}/respond`, bola.token, { decision: 'ACCEPT' })).status).toBe(403);
     expect((await call('POST', `/api/groups/member-requests/${requestId}/respond`, ada.token, { decision: 'ACCEPT' })).status).toBe(200);
     expect((await call('POST', `/api/groups/member-requests/${requestId}/respond`, ada.token, { decision: 'ACCEPT' })).status).toBe(409);
+
+    const adaChat = await call('GET', `/api/groups/${group.id}`, ada.token);
+    expect(adaChat.json.messages.map((message: any) => message.id)).not.toContain(preJoinMessage.json.message.id);
+    const adaHistory = await call('GET', `/api/groups/${group.id}/messages`, ada.token);
+    expect(adaHistory.json.messages.map((message: any) => message.id)).not.toContain(preJoinMessage.json.message.id);
+    expect((await prisma.groupMessage.findUnique({ where: { id: preJoinMessage.json.message.id } })).deliveredTo).not.toContain(ada.user.id);
+    const oldReply = await call('POST', `/api/groups/${group.id}/messages`, ada.token, {
+      content: 'Reply to a hidden old message',
+      messageType: 'TEXT',
+      replyToId: preJoinMessage.json.message.id,
+    });
+    expect(oldReply.status).toBe(404);
+    const postJoinMessage = await call('POST', `/api/groups/${group.id}/messages`, ada.token, {
+      content: 'This was sent after Ada joined',
+      messageType: 'TEXT',
+    });
+    expect(postJoinMessage.status).toBe(201);
+    const updatedHistory = await call('GET', `/api/groups/${group.id}/messages`, ada.token);
+    expect(updatedHistory.json.messages.map((message: any) => message.id)).toContain(postJoinMessage.json.message.id);
+    expect(updatedHistory.json.messages.map((message: any) => message.id)).not.toContain(preJoinMessage.json.message.id);
 
     const bolaRequests = await call('GET', '/api/groups/my-member-requests', bola.token);
     const bolaRequestId = bolaRequests.json.requests.find((item: any) => item.group.id === group.id)?.id;
@@ -237,12 +263,12 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     const memberIds = [ada.user.id, bola.user.id, assistedId];
     const startDate = new Date();
     const endDate = new Date(startDate);
-    endDate.setUTCDate(endDate.getUTCDate() + 7 * memberIds.length);
-    const mismatchedEndDate = new Date(endDate);
-    mismatchedEndDate.setUTCDate(mismatchedEndDate.getUTCDate() - 1);
+    endDate.setUTCDate(endDate.getUTCDate() + 1);
+    const invalidEndDate = new Date(startDate);
+    invalidEndDate.setUTCDate(invalidEndDate.getUTCDate() - 1);
     const invalidRange = await call('POST', '/api/ajo/pools/create', baba.token, {
       groupId: group.id, title: 'Weekly Àjọ', amountPerMember: 2000, cycleFrequency: 'WEEKLY', collectorFeePct: 2, memberIds,
-      startDate: startDate.toISOString(), endDate: mismatchedEndDate.toISOString(),
+      startDate: startDate.toISOString(), endDate: invalidEndDate.toISOString(),
     });
     expect(invalidRange.status).toBe(400);
     const r = await call('POST', '/api/ajo/pools/create', baba.token, {
@@ -251,6 +277,7 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     });
     expect(r.status).toBe(201);
     pool = r.json.pool;
+    expect(new Date(pool.endDate).toISOString()).toBe(endDate.toISOString());
     expect(pool.schedules).toHaveLength(3);
     await require('../cron/ajo.cron').sendWeeklyDigest();
     expect(mails.filter((mail) => mail.to === 'ada-updates@example.com').pop()?.text).toContain('Weekly Àjọ:');

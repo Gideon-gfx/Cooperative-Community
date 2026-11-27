@@ -1,6 +1,5 @@
 import { useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
-import { Ionicons } from '@expo/vector-icons';
 import { Alert } from '../components/feedback';
 import { useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -9,6 +8,7 @@ import { useAuth } from '../auth/AuthContext';
 import { Button, Card, Screen, StatusBadge, s } from '../components/ui';
 import { Chips, Field, SectionTitle, TrustBadge, type Trust } from '../components/widgets';
 import { GroupActionSheet } from '../components/GroupActions';
+import DateRangePicker from '../components/DateRangePicker';
 import { LinearGradient } from 'expo-linear-gradient';
 import { colors, fonts, gradients } from '../theme';
 
@@ -16,18 +16,10 @@ interface GroupRow { id: string; name: string; adminId: string; currency: string
 interface Member { id: string; fullName: string; memberStatus: string; accountType: string; trust: Trust }
 
 const dateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-const dateFromKey = (value: string) => {
-  const [year, month, day] = value.split('-').map(Number);
-  return new Date(year, month - 1, day);
-};
 const utcDateFromKey = (value: string) => {
   const [year, month, day] = value.split('-').map(Number);
   return new Date(Date.UTC(year, month - 1, day, 9));
 };
-const utcDateKey = (date: Date) => `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, '0')}-${String(date.getUTCDate()).padStart(2, '0')}`;
-const formatDateKey = (value: string) => value
-  ? dateFromKey(value).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' })
-  : '';
 const tomorrow = () => {
   const date = new Date();
   date.setDate(date.getDate() + 1);
@@ -64,130 +56,6 @@ function CurrencyAmountField({ label, currency, value, onChangeText }: {
       placeholder="e.g. 1,000.00"
     />
   );
-}
-
-function CalendarDateRangeField({ label, start, end, expectedEnd, onStartChange, onEndChange }: {
-  label: string; start: string; end: string; expectedEnd: string; onStartChange: (value: string) => void; onEndChange: (value: string) => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [step, setStep] = useState<'start' | 'end'>('start');
-  const [visibleMonth, setVisibleMonth] = useState(() => {
-    const date = dateFromKey(start);
-    return new Date(date.getFullYear(), date.getMonth(), 1);
-  });
-  const year = visibleMonth.getFullYear();
-  const month = visibleMonth.getMonth();
-  const today = dateKey(new Date());
-  const previousMonthDisabled = year < new Date().getFullYear() || (year === new Date().getFullYear() && month <= new Date().getMonth());
-  const firstDay = new Date(year, month, 1).getDay();
-  const daysInMonth = new Date(year, month + 1, 0).getDate();
-  const days = Array.from({ length: Math.ceil((firstDay + daysInMonth) / 7) * 7 }, (_, index) => index - firstDay + 1);
-
-  return (
-    <View style={{ gap: 5 }}>
-      <Text style={[s.body, { fontWeight: '600' }]}>{label}</Text>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel="Choose pool start and end dates"
-        onPress={() => {
-          const date = dateFromKey(start);
-          setVisibleMonth(new Date(date.getFullYear(), date.getMonth(), 1));
-          setStep('start');
-          setOpen((current) => !current);
-        }}
-        style={{ minHeight: 58, borderWidth: 1, borderColor: colors.border, borderRadius: 12, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: colors.white }}
-      >
-        <View style={{ flex: 1 }}>
-          <Text style={s.muted}>Start</Text>
-          <Text style={[s.body, { fontWeight: '700' }]}>{formatDateKey(start)}</Text>
-        </View>
-        <Text style={[s.body, { color: colors.muted, paddingHorizontal: 8 }]}>→</Text>
-        <View style={{ flex: 1 }}>
-          <Text style={s.muted}>End</Text>
-          <Text style={[s.body, { fontWeight: '700', color: end ? colors.text : colors.muted }]}>{formatDateKey(end) || 'Choose end date'}</Text>
-        </View>
-        <Ionicons name="calendar-outline" size={20} color={colors.primary} />
-      </Pressable>
-      {open && (
-        <View style={{ padding: 10, gap: 8, borderRadius: 14, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card }}>
-          <Text style={[s.body, { fontWeight: '700' }]}>
-            {step === 'start' ? 'Choose the start date' : expectedEnd ? `Choose the end date: ${formatDateKey(expectedEnd)}` : 'Select at least two members to choose the end date.'}
-          </Text>
-          {step === 'end' && expectedEnd && (
-            <Pressable
-              accessibilityRole="button"
-              onPress={() => {
-                const date = dateFromKey(expectedEnd);
-                setVisibleMonth(new Date(date.getFullYear(), date.getMonth(), 1));
-              }}
-              style={{ alignSelf: 'flex-start', paddingVertical: 4 }}
-            >
-              <Text style={{ color: colors.primary, fontWeight: '700' }}>Go to end date</Text>
-            </Pressable>
-          )}
-          <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-            <Pressable accessibilityRole="button" accessibilityLabel="Previous month" disabled={previousMonthDisabled} onPress={() => setVisibleMonth(new Date(year, month - 1, 1))} style={{ paddingHorizontal: 12, paddingVertical: 6, opacity: previousMonthDisabled ? 0.35 : 1 }}>
-              <Text style={[s.h3, { color: colors.primary }]}>‹</Text>
-            </Pressable>
-            <Text style={[s.body, { fontWeight: '700' }]}>{visibleMonth.toLocaleDateString('en-NG', { month: 'long', year: 'numeric' })}</Text>
-            <Pressable accessibilityRole="button" accessibilityLabel="Next month" onPress={() => setVisibleMonth(new Date(year, month + 1, 1))} style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
-              <Text style={[s.h3, { color: colors.primary }]}>›</Text>
-            </Pressable>
-          </View>
-          <View style={{ flexDirection: 'row' }}>
-            {['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'].map((day) => (
-              <Text key={day} style={{ width: '14.2857%', textAlign: 'center', color: colors.muted, fontWeight: '700' }}>{day}</Text>
-            ))}
-          </View>
-          <View style={{ flexDirection: 'row', flexWrap: 'wrap' }}>
-            {days.map((day, index) => {
-              if (day < 1 || day > daysInMonth) return <View key={`empty-${index}`} style={{ width: '14.2857%', height: 40 }} />;
-              const date = new Date(year, month, day);
-              const key = dateKey(date);
-              const isEndStep = step === 'end';
-              const isSelectable = isEndStep
-                ? expectedEnd !== '' && expectedEnd >= today && key === expectedEnd
-                : key >= today;
-              const inRange = end !== '' && key >= start && key <= end;
-              const isRangeBoundary = key === start || key === end || (isEndStep && key === expectedEnd);
-              return (
-                <Pressable
-                  key={key}
-                  accessibilityRole="button"
-                  accessibilityLabel={date.toLocaleDateString('en-NG', { dateStyle: 'full' })}
-                  accessibilityState={{ disabled: !isSelectable, selected: isRangeBoundary }}
-                  disabled={!isSelectable}
-                  onPress={() => {
-                    if (step === 'start') {
-                      onStartChange(key);
-                      onEndChange('');
-                      setStep('end');
-                    } else {
-                      onEndChange(key);
-                      setOpen(false);
-                    }
-                  }}
-                  style={{ width: '14.2857%', height: 40, alignItems: 'center', justifyContent: 'center', opacity: isSelectable ? 1 : 0.35 }}
-                >
-                  <Text style={{ width: 34, height: 34, textAlign: 'center', textAlignVertical: 'center', borderRadius: 17, overflow: 'hidden', backgroundColor: isRangeBoundary ? colors.primary : inRange ? colors.primaryLight : 'transparent', color: isRangeBoundary ? colors.white : colors.text, fontWeight: isRangeBoundary ? '700' : '500', lineHeight: 34 }}>{day}</Text>
-                </Pressable>
-              );
-            })}
-          </View>
-        </View>
-      )}
-    </View>
-  );
-}
-
-function estimatePoolEnd(start: string, frequency: 'DAILY' | 'WEEKLY' | 'MONTHLY', members: number): string {
-  if (!start || members < 2) return '';
-  const date = utcDateFromKey(start);
-  if (Number.isNaN(date.getTime())) return '';
-  if (frequency === 'DAILY') date.setUTCDate(date.getUTCDate() + members);
-  else if (frequency === 'WEEKLY') date.setUTCDate(date.getUTCDate() + 7 * members);
-  else date.setUTCMonth(date.getUTCMonth() + members);
-  return utcDateKey(date);
 }
 
 function CreateGroup({ onDone }: { onDone: () => void }) {
@@ -236,18 +104,15 @@ function CreateAjoPool({ groups, onDone }: { groups: GroupRow[]; onDone: () => v
   });
   const selectedGroup = groups.find((group) => group.id === groupId);
   const clean = useMemo(() => (members.data ?? []).filter((m) => picked.includes(m.id) && m.memberStatus === 'CLEAN'), [members.data, picked]);
-  const estimatedEnd = useMemo(() => estimatePoolEnd(start, freq, picked.length), [start, freq, picked.length]);
-
   const toggle = (id: string) => {
     setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
-    setEnd('');
   };
 
   const submit = async () => {
     const startDate = utcDateFromKey(start);
     if (start < dateKey(new Date())) return Alert.alert('Start date cannot be before today.');
     if (isNaN(startDate.getTime())) return Alert.alert('Start date must look like 2026-11-01');
-    if (!end || end !== estimatedEnd) return Alert.alert('Choose the end date that matches the selected members and frequency.');
+    if (!end || end < start) return Alert.alert('Choose a collection deadline on or after the start date.');
     setBusy(true);
     try {
       const { data } = await api.post('/ajo/pools/create', {
@@ -265,10 +130,10 @@ function CreateAjoPool({ groups, onDone }: { groups: GroupRow[]; onDone: () => v
   return (
     <View style={{ gap: 10 }}>
       <Text style={[s.body, { fontWeight: '600' }]}>Group and currency</Text>
-      <Chips value={groupId} onChange={(v) => { setGroupId(v); setPicked([]); setEnd(''); }} options={groups.map((g) => ({ value: g.id, label: `${g.name} · ${g.currency}` }))} />
+      <Chips value={groupId} onChange={(v) => { setGroupId(v); setPicked([]); }} options={groups.map((g) => ({ value: g.id, label: `${g.name} · ${g.currency}` }))} />
       <Field label="Pool name" value={title} onChangeText={setTitle} placeholder="e.g. Weekly Àjọ" />
       <CurrencyAmountField label="Amount each member pays per round" currency={selectedGroup?.currency ?? 'NGN'} value={amount} onChangeText={setAmount} />
-      <Chips value={freq} onChange={(value) => { setFreq(value); setEnd(''); }} options={[{ value: 'DAILY', label: 'Daily' }, { value: 'WEEKLY', label: 'Weekly' }, { value: 'MONTHLY', label: 'Monthly' }]} />
+      <Chips value={freq} onChange={setFreq} options={[{ value: 'DAILY', label: 'Daily' }, { value: 'WEEKLY', label: 'Weekly' }, { value: 'MONTHLY', label: 'Monthly' }]} />
       <Field label="Your fee (% of each payout)" value={fee} onChangeText={setFee} keyboardType="numeric" />
       <Field label="Late fee (amount, 0 for none)" value={lateFee} onChangeText={setLateFee} keyboardType="numeric" />
       <Field label="Grace days before a member is marked late" value={grace} onChangeText={setGrace} keyboardType="numeric" />
@@ -293,15 +158,17 @@ function CreateAjoPool({ groups, onDone }: { groups: GroupRow[]; onDone: () => v
           </View>
         );
       })}
-      <CalendarDateRangeField
-        label="Pool date range"
+      <Text style={s.muted}>Choose the collection deadline separately; it does not change the payout schedule.</Text>
+      <DateRangePicker
         start={start}
         end={end}
-        expectedEnd={estimatedEnd}
-        onStartChange={setStart}
+        onStartChange={(value) => {
+          setStart(value);
+          if (end && end < value) setEnd('');
+        }}
         onEndChange={setEnd}
       />
-      <Button title="Create pool" loading={busy} disabled={!title.trim() || !(Number(amount) > 0) || picked.length < 2 || start < dateKey(new Date()) || !end || end !== estimatedEnd} onPress={submit} />
+      <Button title="Create pool" loading={busy} disabled={!title.trim() || !(Number(amount) > 0) || picked.length < 2 || start < dateKey(new Date()) || !end || end < start} onPress={submit} />
     </View>
   );
 }

@@ -88,6 +88,8 @@ interface GroupData {
   messages: Message[]; ajoPools: { id: string; title: string }[]; foodPools: { id: string }[];
 }
 
+const HISTORY_PAGE_SIZE = 50;
+
 function ReceiptCard({ r }: { r: Receipt }) {
   const confirmed = !!r.recipientConfirmedAt;
   const disputed = r.status === 'DISPUTED';
@@ -287,6 +289,13 @@ export default function GroupChat() {
   const [pollTitle, setPollTitle] = useState('');
   const [pollType, setPollType] = useState<(typeof POLL_TYPES)[number]['value']>('FOOD_ITEMS');
   const [pollOpts, setPollOpts] = useState(['', '']);
+  const [history, setHistory] = useState<{ groupId: string; messages: Message[]; hasMore: boolean }>({
+    groupId: String(id),
+    messages: [],
+    hasMore: true,
+  });
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const historyRequestInFlight = useRef(false);
   const recorder = useAudioRecorder({ ...RecordingPresets.HIGH_QUALITY, isMeteringEnabled: true });
   const recorderStatus = useAudioRecorderState(recorder, 200);
   const [recording, setRecording] = useState(false);
@@ -306,6 +315,38 @@ export default function GroupChat() {
     queryFn: async () => (await api.get<GroupData>(`/groups/${id}`)).data,
     refetchInterval: 6000,
   });
+  const groupId = String(id);
+  const olderMessages = history.groupId === groupId ? history.messages : [];
+  const messages = useMemo(() => {
+    const byId = new Map<string, Message>();
+    for (const message of olderMessages) byId.set(message.id, message);
+    for (const message of data?.messages ?? []) byId.set(message.id, message);
+    return [...byId.values()].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id));
+  }, [data?.messages, olderMessages]);
+  const canLoadOlder = history.groupId === groupId ? history.hasMore : (data?.messages.length ?? 0) === HISTORY_PAGE_SIZE;
+  const loadOlderMessages = async () => {
+    if (!data || !canLoadOlder || historyRequestInFlight.current || messages.length === 0) return;
+    historyRequestInFlight.current = true;
+    setLoadingHistory(true);
+    try {
+      const before = messages[messages.length - 1].id;
+      const { data: page } = await api.get<{ messages: Message[] }>(`/groups/${id}/messages`, {
+        params: { before, limit: HISTORY_PAGE_SIZE },
+      });
+      setHistory((current) => {
+        const previous = current.groupId === groupId ? current.messages : [];
+        const byId = new Map(previous.map((message) => [message.id, message]));
+        for (const message of page.messages) byId.set(message.id, message);
+        const older = [...byId.values()].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt) || b.id.localeCompare(a.id));
+        return { groupId, messages: older, hasMore: page.messages.length === HISTORY_PAGE_SIZE };
+      });
+    } catch (error) {
+      Alert.alert('Could not load older messages', errMsg(error));
+    } finally {
+      historyRequestInFlight.current = false;
+      setLoadingHistory(false);
+    }
+  };
   const refresh = () => qc.invalidateQueries({ queryKey: ['group', id] });
   const send = useMutation({
     mutationFn: (body: { content?: string; audioUrl?: string; messageType: 'TEXT' | 'AUDIO'; replyToId?: string; waveform?: number[] }) => postOrQueue('post', `/groups/${id}/messages`, body, 'message'),
@@ -428,9 +469,18 @@ export default function GroupChat() {
 
       <FlatList
         inverted
-        data={data.messages}
+        data={messages}
         keyExtractor={(m) => m.id}
         contentContainerStyle={{ padding: 12, gap: 12 }}
+        ListFooterComponent={() => (
+          <View style={{ alignItems: 'center', paddingVertical: 12 }}>
+            {loadingHistory ? <Text style={s.muted}>Loading older messages…</Text> : canLoadOlder ? (
+              <Pressable onPress={() => void loadOlderMessages()} accessibilityRole="button" accessibilityLabel="Load older messages">
+                <Text style={{ color: colors.primary, fontWeight: '700' }}>Load older messages</Text>
+              </Pressable>
+            ) : <Text style={s.muted}>You&apos;re at the beginning of your group history.</Text>}
+          </View>
+        )}
         renderItem={({ item }) => (
           <MessageRow
             m={item}

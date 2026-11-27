@@ -57,23 +57,24 @@ async function createGroupJoinRequest(groupId: string, requestedById: string, co
   return { kind: 'requested' as const, requestId: request.id, fullName: user.fullName };
 }
 
-async function hydrateMessages(messages: any[], userId: string, memberIds: string[]) {
+async function hydrateMessages(messages: any[], userId: string, members: { userId: string; joinedAt: Date }[], visibleSince: Date) {
   const replyIds = [...new Set(messages.map((m) => m.replyToId).filter((id): id is string => typeof id === 'string'))];
   const replies = replyIds.length
     ? await prisma.groupMessage.findMany({
-        where: { id: { in: replyIds } },
+        where: { id: { in: replyIds }, createdAt: { gte: visibleSince } },
         include: { sender: { select: { id: true, fullName: true } } },
       })
     : [];
   const replyById = new Map(replies.map((message) => [message.id, message]));
-  const memberSet = new Set(memberIds);
 
   return Promise.all(
     messages.map(async (m) => {
       const reply = m.replyToId ? replyById.get(m.replyToId) : undefined;
       const isDeleted = !!m.deletedAt;
-      const recipients = memberIds.filter((id) => id !== m.senderId).length;
-      const deliveredCount = (m.deliveredTo ?? []).filter((id: string) => id !== m.senderId && memberSet.has(id)).length;
+      const recipientsAtSend = members.filter((member) => member.joinedAt <= m.createdAt).map((member) => member.userId);
+      const recipientSet = new Set(recipientsAtSend);
+      const recipients = recipientsAtSend.filter((id) => id !== m.senderId).length;
+      const deliveredCount = (m.deliveredTo ?? []).filter((id: string) => id !== m.senderId && recipientSet.has(id)).length;
       const base = {
         id: m.id,
         messageType: m.messageType,
@@ -123,10 +124,11 @@ async function hydrateMessages(messages: any[], userId: string, memberIds: strin
   );
 }
 
-async function markMessagesDelivered(groupId: string, userId: string) {
+async function markMessagesDelivered(groupId: string, userId: string, joinedAt: Date) {
   await prisma.groupMessage.updateMany({
     where: {
       groupId,
+      createdAt: { gte: joinedAt },
       senderId: { not: null },
       NOT: [{ senderId: userId }, { deliveredTo: { has: userId } }],
     },
@@ -386,7 +388,7 @@ groupsRouter.post('/:id/invite', async (req, res) => {
 
 groupsRouter.get('/:id', async (req, res) => {
   const groupId = String(req.params.id);
-  await assertGroupMember(groupId, req.user!.id);
+  const membership = await assertGroupMember(groupId, req.user!.id);
   const group = await prisma.communityGroup.findUnique({
     where: { id: groupId },
     include: {
@@ -396,7 +398,7 @@ groupsRouter.get('/:id', async (req, res) => {
   if (!group) throw new HttpError(404, 'Group not found');
   const [messages, activeAjo, activeFood] = await Promise.all([
     prisma.groupMessage.findMany({
-      where: { groupId },
+      where: { groupId, createdAt: { gte: membership.joinedAt } },
       orderBy: { createdAt: 'desc' },
       take: 50,
       include: { sender: { select: { id: true, fullName: true } } },
@@ -404,7 +406,7 @@ groupsRouter.get('/:id', async (req, res) => {
     prisma.ajoPool.findMany({ where: { groupId, status: 'ACTIVE' }, select: { id: true, title: true } }),
     prisma.foodPool.findMany({ where: { groupId, status: { in: ['COLLECTING', 'LOCKED', 'DISPATCHED'] } }, select: { id: true } }),
   ]);
-  await markMessagesDelivered(groupId, req.user!.id);
+  await markMessagesDelivered(groupId, req.user!.id, membership.joinedAt);
   res.json({
     group: {
       id: group.id,
@@ -421,7 +423,7 @@ groupsRouter.get('/:id', async (req, res) => {
     ),
     collector: await getCollectorStats(group.adminId),
     isCollector: group.adminId === req.user!.id,
-    messages: await hydrateMessages(messages, req.user!.id, group.members.map((member) => member.userId)),
+    messages: await hydrateMessages(messages, req.user!.id, group.members.map(({ userId, joinedAt }) => ({ userId, joinedAt })), membership.joinedAt),
     activePoolsCount: activeAjo.length + activeFood.length,
     ajoPools: activeAjo,
     foodPools: activeFood,
@@ -430,7 +432,7 @@ groupsRouter.get('/:id', async (req, res) => {
 
 groupsRouter.post('/:id/messages', async (req, res) => {
   const groupId = String(req.params.id);
-  await assertGroupMember(groupId, req.user!.id);
+  const membership = await assertGroupMember(groupId, req.user!.id);
   await assertGroupActive(groupId);
   const body = z
     .object({
@@ -444,23 +446,27 @@ groupsRouter.post('/:id/messages', async (req, res) => {
     .parse(req.body);
   if (body.waveform?.length && body.messageType !== 'AUDIO') throw new HttpError(400, 'Waveforms are only valid for voice notes');
   if (body.replyToId) {
-    const reply = await prisma.groupMessage.findFirst({ where: { id: body.replyToId, groupId } });
+    const reply = await prisma.groupMessage.findFirst({
+      where: { id: body.replyToId, groupId, createdAt: { gte: membership.joinedAt } },
+    });
     if (!reply) throw new HttpError(404, 'Reply target not found');
   }
   const message = await prisma.groupMessage.create({
     data: { groupId, senderId: req.user!.id, ...body, waveform: body.waveform ?? [] },
     include: { sender: { select: { id: true, fullName: true } } },
   });
-  const memberIds = (await prisma.groupMember.findMany({ where: { groupId }, select: { userId: true } })).map((member) => member.userId);
-  res.status(201).json({ message: (await hydrateMessages([message], req.user!.id, memberIds))[0] });
+  const members = await prisma.groupMember.findMany({ where: { groupId }, select: { userId: true, joinedAt: true } });
+  res.status(201).json({ message: (await hydrateMessages([message], req.user!.id, members, membership.joinedAt))[0] });
 });
 
 groupsRouter.delete('/:id/messages/:messageId', async (req, res) => {
   const groupId = String(req.params.id);
   const messageId = objectId.parse(String(req.params.messageId));
-  await assertGroupMember(groupId, req.user!.id);
+  const membership = await assertGroupMember(groupId, req.user!.id);
   await assertGroupActive(groupId);
-  const message = await prisma.groupMessage.findFirst({ where: { id: messageId, groupId } });
+  const message = await prisma.groupMessage.findFirst({
+    where: { id: messageId, groupId, createdAt: { gte: membership.joinedAt } },
+  });
   if (!message || message.senderId !== req.user!.id || message.deletedAt || !['TEXT', 'AUDIO'].includes(message.messageType)) {
     throw new HttpError(404, 'Message not found');
   }
@@ -475,9 +481,11 @@ groupsRouter.patch('/:id/messages/:messageId/pin', async (req, res) => {
   const groupId = String(req.params.id);
   const messageId = objectId.parse(String(req.params.messageId));
   const { pinned } = z.object({ pinned: z.boolean() }).parse(req.body);
-  await assertGroupMember(groupId, req.user!.id);
+  const membership = await assertGroupMember(groupId, req.user!.id);
   await assertGroupActive(groupId);
-  const message = await prisma.groupMessage.findFirst({ where: { id: messageId, groupId } });
+  const message = await prisma.groupMessage.findFirst({
+    where: { id: messageId, groupId, createdAt: { gte: membership.joinedAt } },
+  });
   if (!message || message.deletedAt || message.messageType === 'SYSTEM') throw new HttpError(404, 'Message not found');
   await prisma.groupMessage.update({
     where: { id: messageId },
@@ -488,18 +496,18 @@ groupsRouter.patch('/:id/messages/:messageId/pin', async (req, res) => {
 
 groupsRouter.get('/:id/messages', async (req, res) => {
   const groupId = String(req.params.id);
-  await assertGroupMember(groupId, req.user!.id);
+  const membership = await assertGroupMember(groupId, req.user!.id);
   const { before, limit } = z
     .object({ before: objectId.optional(), limit: z.coerce.number().int().min(1).max(100).default(50) })
     .parse(req.query);
   const messages = await prisma.groupMessage.findMany({
-    where: { groupId },
+    where: { groupId, createdAt: { gte: membership.joinedAt } },
     orderBy: { createdAt: 'desc' },
     take: limit,
     ...(before ? { cursor: { id: before }, skip: 1 } : {}),
     include: { sender: { select: { id: true, fullName: true } } },
   });
-  await markMessagesDelivered(groupId, req.user!.id);
-  const memberIds = (await prisma.groupMember.findMany({ where: { groupId }, select: { userId: true } })).map((member) => member.userId);
-  res.json({ messages: await hydrateMessages(messages, req.user!.id, memberIds) });
+  await markMessagesDelivered(groupId, req.user!.id, membership.joinedAt);
+  const members = await prisma.groupMember.findMany({ where: { groupId }, select: { userId: true, joinedAt: true } });
+  res.json({ messages: await hydrateMessages(messages, req.user!.id, members, membership.joinedAt) });
 });

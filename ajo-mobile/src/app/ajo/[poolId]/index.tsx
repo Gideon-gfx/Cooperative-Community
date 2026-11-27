@@ -21,7 +21,7 @@ interface Slot {
 interface Mine { id: string; scheduleId: string; amount: number; paidAmount: number; pendingAmount: number; remaining: number; status: string; dueAt: string; fineAmount: number; payments?: { id: string; amount: number; checkoutUrl: string | null }[] }
 interface Swap { id: string; requesterId: string; peerId: string; scheduleAId: string; scheduleBId: string; status: 'PENDING_PEER' | 'PENDING_COLLECTOR'; reason?: string }
 interface PoolData {
-  pool: { id: string; title: string; amountPerMember: number; cycleFrequency: string; status: string; rulesText?: string; lateFeeAmount: number; graceDays: number; isCollector: boolean; group: { id: string; name: string; currency: string; fundsMode?: FundsMode } };
+  pool: { id: string; title: string; amountPerMember: number; cycleFrequency: string; status: string; rulesText?: string; endDate?: string | null; lateFeeAmount: number; graceDays: number; isCollector: boolean; group: { id: string; name: string; currency: string; fundsMode?: FundsMode } };
   schedule: Slot[]; myContributions: Mine[]; rulesAccepted: boolean; pendingSwaps: Swap[]; openDisputes: number;
   funds: { heldByCollector: number; totalIn: number; totalOut: number; stillExpected: number; lastAttestation?: { mismatch: number; stale: boolean } | null };
 }
@@ -152,6 +152,7 @@ export default function AjoPool() {
         <ReadAloud text={spoken} />
         <StatusBadge status={pool.status} />
       </View>
+      {pool.endDate && <Text style={s.muted}>Collection deadline: {fmtDate(pool.endDate)}</Text>}
 
       {/* Where the money is */}
       <Card style={{ backgroundColor: colors.primary, borderColor: colors.primary }} >

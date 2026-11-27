@@ -4,6 +4,7 @@ import { HttpError } from './errors';
 export async function assertGroupMember(groupId: string, userId: string) {
   const m = await prisma.groupMember.findUnique({ where: { groupId_userId: { groupId, userId } } });
   if (!m) throw new HttpError(403, 'You are not a member of this group');
+  return m;
 }
 
 export async function assertGroupActive(groupId: string) {

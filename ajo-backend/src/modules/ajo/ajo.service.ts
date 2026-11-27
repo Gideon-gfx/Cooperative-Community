@@ -22,6 +22,7 @@ export interface CreateAjoPoolParams {
   collectorFeePct: number;
   memberIds: string[];
   startDate: Date;
+  endDate?: Date;
   /** When true, memberIds is the pre-agreed payout order instead of being shuffled. */
   preserveOrder?: boolean;
   rulesText?: string;
@@ -90,6 +91,7 @@ export async function createAjoPool(adminId: string, groupId: string, params: Cr
         platformFeePct: config.ajoPlatformFeeRate * 100,
         totalMembers: memberIds.length,
         startDate: params.startDate,
+        endDate: params.endDate,
         rulesText: params.rulesText,
         lateFeeAmount: params.lateFeeAmount ?? 0,
         graceDays,
@@ -128,7 +130,7 @@ export async function createAjoPool(adminId: string, groupId: string, params: Cr
   for (const u of users) {
     const mine = full.schedules.filter((s) => s.recipientId === u.id).map((s) => fmtDate(s.payoutDate)).join(', ');
     const message =
-      `Your Àjọ pool ${params.title} is ready! You collect on ${mine}. Contribute ${naira(params.amountPerMember * (hands[u.id] ?? 1), group.currency)} by ${fmtDate(firstDue)}. Your collector holds the money and every payment is shown in the app.`;
+      `Your Àjọ pool ${params.title} is ready! You collect on ${mine}. Contribute ${naira(params.amountPerMember * (hands[u.id] ?? 1), group.currency)} by ${fmtDate(firstDue)}.${params.endDate ? ` Collection deadline: ${fmtDate(params.endDate)}.` : ''} Your collector holds the money and every payment is shown in the app.`;
     await safeSmsAndEmail(
       u.phoneNumber,
       u.email,
