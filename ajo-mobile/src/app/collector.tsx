@@ -111,11 +111,22 @@ function CreateAjoPool({ groups, onDone }: { groups: GroupRow[]; onDone: () => v
     setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
   };
 
+  const missingReasons: string[] = [];
+  if (title.trim().length < 2) missingReasons.push('Pool name (at least 2 characters)');
+  if (!(Number(amount) > 0)) missingReasons.push('Amount per round');
+  if (picked.length < 2) missingReasons.push('Select at least 2 members');
+  if (!start || start < dateKey(new Date())) missingReasons.push('Valid start date (today or later)');
+  if (!end || end < start) missingReasons.push('Valid collection deadline (on or after start date)');
+  if (!policyRead || !policyAccepted) missingReasons.push('Read and accept the Àjọ Pool Policy');
+
   const submit = async () => {
+    if (title.trim().length < 2) return Alert.alert('Pool name required', 'Enter a pool name (at least 2 characters).');
+    if (!(Number(amount) > 0)) return Alert.alert('Amount required', 'Enter a valid amount each member pays per round.');
+    if (picked.length < 2) return Alert.alert('More members needed', 'Select at least 2 members for an Àjọ pool.');
     const startDate = utcDateFromKey(start);
-    if (start < dateKey(new Date())) return Alert.alert('Start date cannot be before today.');
-    if (isNaN(startDate.getTime())) return Alert.alert('Start date must look like 2026-11-01');
-    if (!end || end < start) return Alert.alert('Choose a collection deadline on or after the start date.');
+    if (!start || start < dateKey(new Date())) return Alert.alert('Invalid start date', 'Start date cannot be before today.');
+    if (isNaN(startDate.getTime())) return Alert.alert('Invalid start date', 'Enter a valid start date.');
+    if (!end || end < start) return Alert.alert('Invalid deadline', 'Choose a collection deadline on or after the start date.');
     if (!policyRead || !policyAccepted) return Alert.alert('Policy required', 'Please read and accept the Àjọ Pool Policy before creating the pool.');
     setBusy(true);
     try {
@@ -231,7 +242,13 @@ function CreateAjoPool({ groups, onDone }: { groups: GroupRow[]; onDone: () => v
         </Pressable>
       </View>
 
-      <Button title="Create pool" loading={busy} disabled={!title.trim() || !(Number(amount) > 0) || picked.length < 2 || start < dateKey(new Date()) || !end || end < start || !policyRead || !policyAccepted} onPress={submit} />
+      {missingReasons.length > 0 && (
+        <Text style={{ fontSize: 12, color: colors.muted, fontFamily: fonts.body }}>
+          Required before creating: {missingReasons.join(' · ')}
+        </Text>
+      )}
+
+      <Button title="Create pool" loading={busy} onPress={submit} />
     </View>
   );
 }
