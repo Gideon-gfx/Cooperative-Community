@@ -1,5 +1,6 @@
 import { createContext, useContext, useState, type ReactNode } from 'react';
 import { ActivityIndicator, KeyboardAvoidingView, Modal as RNModal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQueryClient } from '@tanstack/react-query';
 import { colors, fonts, TAP } from '../theme';
@@ -16,8 +17,8 @@ export const ScrollLockContext = createContext<(locked: boolean) => void>(() => 
 /** Inside a Screen marked `loaderButtons`, every Button shows the app-wide blurred loader while its action runs. */
 const ButtonLoaderScope = createContext(false);
 
-export function Button({ title, onPress, variant = 'primary', disabled, loading, style }: {
-  title: string; onPress: () => void | Promise<unknown>; variant?: Variant; disabled?: boolean; loading?: boolean; style?: StyleProp<ViewStyle>;
+export function Button({ title, onPress, variant = 'primary', disabled, loading, style, icon }: {
+  title: string; onPress: () => void | Promise<unknown>; variant?: Variant; disabled?: boolean; loading?: boolean; style?: StyleProp<ViewStyle>; icon?: React.ComponentProps<typeof Ionicons>['name'];
 }) {
   const withLoader = useLoader();
   const scoped = useContext(ButtonLoaderScope);
@@ -29,7 +30,12 @@ export function Button({ title, onPress, variant = 'primary', disabled, loading,
       disabled={off}
       style={[s.btn, { backgroundColor: BG[variant], borderColor: variant === 'outline' ? colors.clay : BG[variant], opacity: off ? 0.5 : 1 }, style]}
     >
-      {loading ? <ActivityIndicator color={FG[variant]} /> : <Text style={[s.btnText, { color: FG[variant] }]}>{title}</Text>}
+      {loading ? <ActivityIndicator color={FG[variant]} /> : icon ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 }}>
+          <Ionicons name={icon} size={20} color={FG[variant]} />
+          <Text style={[s.btnText, { color: FG[variant], flexShrink: 1 }]}>{title}</Text>
+        </View>
+      ) : <Text style={[s.btnText, { color: FG[variant] }]}>{title}</Text>}
     </Pressable>
   );
 }

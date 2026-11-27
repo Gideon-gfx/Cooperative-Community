@@ -1,5 +1,6 @@
-import { forwardRef, useContext, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useContext, useImperativeHandle, useRef, useState, type ComponentProps } from 'react';
 import { Pressable, StyleSheet, Text, View, type GestureResponderEvent, type HostInstance } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import Svg, { Circle, Path } from 'react-native-svg';
 import { captureRef } from '../platform/captureRef';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -24,10 +25,10 @@ export const useMyContracts = () => useQuery({ queryKey: ['contracts-mine'], que
 
 // ── Green / Yellow / Red status card (colour is never the only signal: an icon and words go with it) ──
 export type Tone = 'green' | 'yellow' | 'red';
-const TONE: Record<Tone, { bg: string; edge: string; icon: string }> = {
-  green: { bg: '#DCFCE7', edge: colors.green, icon: '🟢' },
-  yellow: { bg: '#FEF3C7', edge: colors.gold, icon: '🟡' },
-  red: { bg: '#FDE4E1', edge: colors.red, icon: '🔴' },
+const TONE: Record<Tone, { bg: string; edge: string; icon: ComponentProps<typeof Ionicons>['name'] }> = {
+  green: { bg: '#DCFCE7', edge: colors.green, icon: 'checkmark-circle-outline' },
+  yellow: { bg: '#FEF3C7', edge: colors.gold, icon: 'alert-circle-outline' },
+  red: { bg: '#FDE4E1', edge: colors.red, icon: 'close-circle-outline' },
 };
 export const toneOfContract = (status: string): Tone => (status === 'ACTIVE' || status === 'GRADUATED' ? 'green' : status === 'TERMINATED' ? 'red' : 'yellow');
 export const toneOfDue = (status: string): Tone => (status === 'PAID' ? 'green' : status === 'OVERDUE' ? 'red' : 'yellow');
@@ -38,7 +39,10 @@ export function StatusCard({ tone, title, body, onPress, speakText }: { tone: To
     <Card style={{ backgroundColor: x.bg, borderColor: x.edge, minHeight: TAP }}>
       <View style={[s.row, { alignItems: 'flex-start' }]}>
         <View style={{ flex: 1, gap: 4 }}>
-          <Text style={s.h3}>{x.icon} {title}</Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <Ionicons name={x.icon} size={19} color={x.edge} />
+            <Text style={s.h3}>{title}</Text>
+          </View>
           {body ? <Text style={s.body}>{body}</Text> : null}
         </View>
         {speakText ? <ReadAloud text={speakText} /> : null}

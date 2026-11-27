@@ -27,6 +27,12 @@ enum MemberStatus {
   DEFAULTER
 }
 
+enum GroupJoinRequestStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+}
+
 enum CycleFrequency {
   DAILY
   WEEKLY
@@ -210,19 +216,22 @@ model User {
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
 
-  createdByAgent     User?                 @relation("AgentCreated", fields: [createdByAgentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  agentCreated       User[]                @relation("AgentCreated")
-  pushTokens         PushToken[]
-  adminGroups        CommunityGroup[]      @relation("GroupAdmin")
-  memberships        GroupMember[]
-  messages           GroupMessage[]
-  ajoContributions   AjoContribution[]
-  ajoPayoutRecipient AjoRotationSchedule[]
-  pollVotes          PollVote[]
-  ccgbMemberships    FoodPoolMember[]
-  ccgbVotes          FoodPollVote[]
-  ccgbSupplier       CcgbSupplier?
-  transportJobs      FoodPool[]            @relation("PoolDriver")
+  createdByAgent            User?                 @relation("AgentCreated", fields: [createdByAgentId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  agentCreated              User[]                @relation("AgentCreated")
+  pushTokens                PushToken[]
+  adminGroups               CommunityGroup[]      @relation("GroupAdmin")
+  memberships               GroupMember[]
+  receivedGroupJoinRequests GroupJoinRequest[]    @relation("GroupJoinRequestRecipient")
+  sentGroupJoinRequests     GroupJoinRequest[]    @relation("GroupJoinRequestRequester")
+  messages                  GroupMessage[]
+  groupReports              GroupReport[]
+  ajoContributions          AjoContribution[]
+  ajoPayoutRecipient        AjoRotationSchedule[]
+  pollVotes                 PollVote[]
+  ccgbMemberships           FoodPoolMember[]
+  ccgbVotes                 FoodPollVote[]
+  ccgbSupplier              CcgbSupplier?
+  transportJobs             FoodPool[]            @relation("PoolDriver")
 
   @@index([phoneNumber])
 }
@@ -268,31 +277,31 @@ model PinChangeCode {
 }
 
 model FinancialAssistantProfile {
-  id               String                               @id @default(auto()) @map("_id") @db.ObjectId
-  userId           String                               @unique @db.ObjectId
-  status           FinancialAssistantApplicationStatus @default(PENDING)
-  services         String
-  feeNaira         Float
-  feeDetails       String?
-  reviewedById     String?                              @db.ObjectId
-  reviewNote       String?
-  createdAt        DateTime                             @default(now())
-  updatedAt        DateTime                             @updatedAt
-  requests         FinancialAssistanceRequest[]
+  id           String                              @id @default(auto()) @map("_id") @db.ObjectId
+  userId       String                              @unique @db.ObjectId
+  status       FinancialAssistantApplicationStatus @default(PENDING)
+  services     String
+  feeNaira     Float
+  feeDetails   String?
+  reviewedById String?                             @db.ObjectId
+  reviewNote   String?
+  createdAt    DateTime                            @default(now())
+  updatedAt    DateTime                            @updatedAt
+  requests     FinancialAssistanceRequest[]
 
   @@index([status, updatedAt])
 }
 
 model FinancialAssistanceRequest {
-  id                     String                           @id @default(auto()) @map("_id") @db.ObjectId
-  assistantProfileId     String                           @db.ObjectId
-  requesterId            String                           @db.ObjectId
-  message                String
-  status                 FinancialAssistanceRequestStatus @default(REQUESTED)
-  responseNote           String?
-  createdAt              DateTime                         @default(now())
-  updatedAt              DateTime                         @updatedAt
-  assistant              FinancialAssistantProfile       @relation(fields: [assistantProfileId], references: [id], onDelete: Cascade)
+  id                 String                           @id @default(auto()) @map("_id") @db.ObjectId
+  assistantProfileId String                           @db.ObjectId
+  requesterId        String                           @db.ObjectId
+  message            String
+  status             FinancialAssistanceRequestStatus @default(REQUESTED)
+  responseNote       String?
+  createdAt          DateTime                         @default(now())
+  updatedAt          DateTime                         @updatedAt
+  assistant          FinancialAssistantProfile        @relation(fields: [assistantProfileId], references: [id], onDelete: Cascade)
 
   @@index([assistantProfileId, status, createdAt])
   @@index([requesterId, createdAt])
@@ -314,13 +323,13 @@ model AuditLog {
 // ── COMMUNITY GROUPS ────────────────────────
 
 model CommunityGroup {
-  id          String   @id @default(auto()) @map("_id") @db.ObjectId
-  name        String
-  description String?
-  adminId     String   @db.ObjectId
-  avatarUrl   String?
-  country     String   @default("NG")
-  currency    String   @default("NGN")
+  id                   String             @id @default(auto()) @map("_id") @db.ObjectId
+  name                 String
+  description          String?
+  adminId              String             @db.ObjectId
+  avatarUrl            String?
+  country              String             @default("NG")
+  currency             String             @default("NGN")
   // ESCROW (default): contributions go through Paystack. COLLECTOR_CUSTODY (opt-in): members pay the collector's bank account directly.
   // A group is never mixed-mode. A requested switch (pendingFundsMode) only takes effect at the start of the next cycle.
   fundsMode            FundsMode          @default(ESCROW)
@@ -329,14 +338,17 @@ model CommunityGroup {
   registrationStatus   RegistrationStatus @default(UNREGISTERED)
   // The community's Trust Board. A group with none falls back to the platform-wide board.
   trustBoardId         String?            @db.ObjectId
-  createdAt   DateTime @default(now())
+  archivedAt           DateTime?
+  createdAt            DateTime           @default(now())
 
-  admin     User           @relation("GroupAdmin", fields: [adminId], references: [id])
-  members   GroupMember[]
-  messages  GroupMessage[]
-  polls     GroupPoll[]
-  ajoPools  AjoPool[]
-  foodPools FoodPool[]
+  admin        User               @relation("GroupAdmin", fields: [adminId], references: [id])
+  members      GroupMember[]
+  joinRequests GroupJoinRequest[]
+  messages     GroupMessage[]
+  polls        GroupPoll[]
+  ajoPools     AjoPool[]
+  foodPools    FoodPool[]
+  reports      GroupReport[]
 }
 
 model GroupMember {
@@ -351,22 +363,60 @@ model GroupMember {
   @@unique([groupId, userId])
 }
 
+model GroupJoinRequest {
+  id            String                 @id @default(auto()) @map("_id") @db.ObjectId
+  groupId       String                 @db.ObjectId
+  userId        String                 @db.ObjectId
+  requestedById String                 @db.ObjectId
+  status        GroupJoinRequestStatus @default(PENDING)
+  createdAt     DateTime               @default(now())
+  respondedAt   DateTime?
+
+  group       CommunityGroup @relation(fields: [groupId], references: [id])
+  user        User           @relation("GroupJoinRequestRecipient", fields: [userId], references: [id])
+  requestedBy User           @relation("GroupJoinRequestRequester", fields: [requestedById], references: [id])
+
+  @@unique([groupId, userId])
+  @@index([userId, status])
+  @@index([requestedById, createdAt])
+}
+
 model GroupMessage {
-  id          String   @id @default(auto()) @map("_id") @db.ObjectId
-  groupId     String   @db.ObjectId
-  senderId    String?  @db.ObjectId
+  id          String    @id @default(auto()) @map("_id") @db.ObjectId
+  groupId     String    @db.ObjectId
+  senderId    String?   @db.ObjectId
   content     String?
   audioUrl    String?
-  messageType String   @default("TEXT")
+  messageType String    @default("TEXT")
   // messageType: TEXT | AUDIO | RECEIPT | POLL | SYSTEM
   // refId: RECEIPT -> scheduleId, POLL -> pollId
   refId       String?
-  createdAt   DateTime @default(now())
+  replyToId   String?   @db.ObjectId
+  waveform    Float[]   @default([])
+  deliveredTo String[]  @default([])
+  pinnedAt    DateTime?
+  deletedAt   DateTime?
+  createdAt   DateTime  @default(now())
 
   group  CommunityGroup @relation(fields: [groupId], references: [id])
   sender User?          @relation(fields: [senderId], references: [id])
 
   @@index([groupId, createdAt])
+}
+
+model GroupReport {
+  id         String   @id @default(auto()) @map("_id") @db.ObjectId
+  groupId    String   @db.ObjectId
+  reporterId String   @db.ObjectId
+  reason     String
+  status     String   @default("OPEN")
+  createdAt  DateTime @default(now())
+
+  group    CommunityGroup @relation(fields: [groupId], references: [id], onDelete: NoAction)
+  reporter User           @relation(fields: [reporterId], references: [id], onDelete: NoAction)
+
+  @@index([groupId, createdAt])
+  @@index([status, createdAt])
 }
 
 // ── POLLS ──────────────────────────────────
@@ -436,16 +486,16 @@ model AjoPool {
 }
 
 model AjoRotationSchedule {
-  id                   String        @id @default(auto()) @map("_id") @db.ObjectId
-  ajoPoolId            String        @db.ObjectId
-  recipientId          String        @db.ObjectId
+  id                   String         @id @default(auto()) @map("_id") @db.ObjectId
+  ajoPoolId            String         @db.ObjectId
+  recipientId          String         @db.ObjectId
   payoutOrder          Int
   payoutDate           DateTime
-  totalCollected       Float         @default(0.00)
-  platformFee          Float         @default(0.00)
-  collectorFee         Float         @default(0.00)
-  netPayout            Float         @default(0.00)
-  status               PayoutStatus  @default(SCHEDULED)
+  totalCollected       Float          @default(0.00)
+  platformFee          Float          @default(0.00)
+  collectorFee         Float          @default(0.00)
+  netPayout            Float          @default(0.00)
+  status               PayoutStatus   @default(SCHEDULED)
   receiptUrl           String?
   // How the collector says they paid the recipient
   payoutMethod         PaymentMethod?
@@ -453,7 +503,7 @@ model AjoRotationSchedule {
   payoutProofUrl       String?
   paidOutAt            DateTime?
   recipientConfirmedAt DateTime?
-  createdAt            DateTime      @default(now())
+  createdAt            DateTime       @default(now())
 
   ajoPool       AjoPool           @relation(fields: [ajoPoolId], references: [id])
   recipient     User              @relation(fields: [recipientId], references: [id])
@@ -461,25 +511,25 @@ model AjoRotationSchedule {
 }
 
 model AjoContribution {
-  id            String             @id @default(auto()) @map("_id") @db.ObjectId
-  ajoPoolId     String             @db.ObjectId
-  scheduleId    String             @db.ObjectId
-  contributorId String             @db.ObjectId
+  id                 String             @id @default(auto()) @map("_id") @db.ObjectId
+  ajoPoolId          String             @db.ObjectId
+  scheduleId         String             @db.ObjectId
+  contributorId      String             @db.ObjectId
   // Amount due. Members may pay in several instalments; paidAmount is the verified total.
-  amount        Float
-  paidAmount    Float              @default(0)
-  fineAmount    Float              @default(0)
-  status        ContributionStatus @default(PENDING)
-  wasLate       Boolean            @default(false)
+  amount             Float
+  paidAmount         Float              @default(0)
+  fineAmount         Float              @default(0)
+  status             ContributionStatus @default(PENDING)
+  wasLate            Boolean            @default(false)
   // The collector paid this share from their own pocket because the member did not
-  coveredByCollector Boolean       @default(false)
-  verifiedAt    DateTime?
-  dueAt         DateTime
-  createdAt     DateTime           @default(now())
+  coveredByCollector Boolean            @default(false)
+  verifiedAt         DateTime?
+  dueAt              DateTime
+  createdAt          DateTime           @default(now())
 
-  ajoPool     AjoPool             @relation(fields: [ajoPoolId], references: [id])
-  schedule    AjoRotationSchedule @relation(fields: [scheduleId], references: [id])
-  contributor User                @relation(fields: [contributorId], references: [id])
+  ajoPool     AjoPool               @relation(fields: [ajoPoolId], references: [id])
+  schedule    AjoRotationSchedule   @relation(fields: [scheduleId], references: [id])
+  contributor User                  @relation(fields: [contributorId], references: [id])
   payments    ContributionPayment[]
 
   @@unique([scheduleId, contributorId])
@@ -631,33 +681,33 @@ model CcgbProduct {
 }
 
 model FoodPool {
-  id               String         @id @default(auto()) @map("_id") @db.ObjectId
-  groupId          String         @db.ObjectId
+  id                 String         @id @default(auto()) @map("_id") @db.ObjectId
+  groupId            String         @db.ObjectId
   // Price for ONE share. A household can take several shares.
-  contributionAmt  Float
-  targetMembers    Int
-  currentMembers   Int            @default(0)
+  contributionAmt    Float
+  targetMembers      Int
+  currentMembers     Int            @default(0)
   // Verified money only (counted when the collector confirms a member's payment).
-  totalFund        Float          @default(0.00)
-  transportFee     Float          @default(0.00)
-  platformFee      Float          @default(0.00)
-  netFoodBudget    Float          @default(0.00)
-  winningProductId String?        @db.ObjectId
-  driverId         String?        @db.ObjectId
-  communityHubAddr String?
-  status           FoodPoolStatus @default(COLLECTING)
-  liveWindowEnd    DateTime
+  totalFund          Float          @default(0.00)
+  transportFee       Float          @default(0.00)
+  platformFee        Float          @default(0.00)
+  netFoodBudget      Float          @default(0.00)
+  winningProductId   String?        @db.ObjectId
+  driverId           String?        @db.ObjectId
+  communityHubAddr   String?
+  status             FoodPoolStatus @default(COLLECTING)
+  liveWindowEnd      DateTime
   // Price lock + order sizing, fixed at lock time
-  lockedUnitPrice  Float?
-  orderUnits       Int?
-  orderKg          Float?
-  leftoverAmt      Float          @default(0)
-  supplierDepositPct Float        @default(50)
+  lockedUnitPrice    Float?
+  orderUnits         Int?
+  orderKg            Float?
+  leftoverAmt        Float          @default(0)
+  supplierDepositPct Float          @default(50)
   // Handover
-  receivedKg       Float?
-  deliveryProofUrl String?
-  deliveredAt      DateTime?
-  createdAt        DateTime       @default(now())
+  receivedKg         Float?
+  deliveryProofUrl   String?
+  deliveredAt        DateTime?
+  createdAt          DateTime       @default(now())
 
   group          CommunityGroup     @relation(fields: [groupId], references: [id])
   winningProduct CcgbProduct?       @relation("WinningProduct", fields: [winningProductId], references: [id])
@@ -727,11 +777,11 @@ model SupplierRating {
 }
 
 model FoodPollVote {
-  id        String      @id @default(auto()) @map("_id") @db.ObjectId
-  poolId    String      @db.ObjectId
-  productId String      @db.ObjectId
-  userId    String      @db.ObjectId
-  createdAt DateTime    @default(now())
+  id        String   @id @default(auto()) @map("_id") @db.ObjectId
+  poolId    String   @db.ObjectId
+  productId String   @db.ObjectId
+  userId    String   @db.ObjectId
+  createdAt DateTime @default(now())
 
   pool    FoodPool    @relation(fields: [poolId], references: [id])
   product CcgbProduct @relation(fields: [productId], references: [id])
@@ -753,7 +803,6 @@ model FoodPurchaseOrder {
 
   pool FoodPool @relation(fields: [poolId], references: [id])
 }
-
 
 // ── ÌTÌLẸ́YÌN: EVENTS & HELP ─────────────────
 // Aṣọ ẹbí (matching fabric for a party) and "help someone" collections.
@@ -796,8 +845,8 @@ model Campaign {
 }
 
 model CampaignOption {
-  id         String @id @default(auto()) @map("_id") @db.ObjectId
-  campaignId String @db.ObjectId
+  id         String  @id @default(auto()) @map("_id") @db.ObjectId
+  campaignId String  @db.ObjectId
   label      String
   note       String?
 
@@ -833,7 +882,6 @@ model CampaignGift {
   @@index([campaignId, status])
   @@index([userId])
 }
-
 
 // ── LEDGER-ONLY FUNDS (Phase 1) ───────────────
 // Money is paid by members straight into a named facilitator's bank account. The app never holds or moves it:
@@ -914,37 +962,37 @@ model FacilitatorAccount {
 }
 
 model FundsEntry {
-  id                      String           @id @default(auto()) @map("_id") @db.ObjectId
-  groupId                 String?          @db.ObjectId
-  fundsMode               FundsMode        @default(COLLECTOR_CUSTODY)
-  type                    FundsEntryType
-  purposeType             FundsPurpose
-  purposeId               String           @db.ObjectId
+  id                       String           @id @default(auto()) @map("_id") @db.ObjectId
+  groupId                  String?          @db.ObjectId
+  fundsMode                FundsMode        @default(COLLECTOR_CUSTODY)
+  type                     FundsEntryType
+  purposeType              FundsPurpose
+  purposeId                String           @db.ObjectId
   // CONTRIBUTION / ADJUSTMENT: the payer. RELEASE: the facilitator who paid out.
-  payerUserId             String           @db.ObjectId
+  payerUserId              String           @db.ObjectId
   // RELEASE only: who received the money and must confirm it
-  counterpartyUserId      String?          @db.ObjectId
+  counterpartyUserId       String?          @db.ObjectId
   // CUSTODY entries only: the collector's bank account the payer paid into
-  facilitatorAccountId    String?          @db.ObjectId
+  facilitatorAccountId     String?          @db.ObjectId
   // ESCROW entries: Paystack transactionReference / disbursement reference
-  providerRef             String?
+  providerRef              String?
   // Money in kobo (1/100 naira) as a BigInt: MongoDB has no Decimal type and floats must never hold money.
   // ADJUSTMENT amounts may be negative. Use src/lib/kobo.ts to convert to/from naira.
-  amountKobo              BigInt
-  bankReference           String?
-  proofImageUrl           String?
-  note                    String?
+  amountKobo               BigInt
+  bankReference            String?
+  proofImageUrl            String?
+  note                     String?
   // ADJUSTMENT: the entry corrected. REFUND / COMMISSION: the contribution they relate to.
-  relatedEntryId          String?          @db.ObjectId
-  payerDeclaredAt         DateTime         @default(now())
-  facilitatorConfirmedAt  DateTime?
-  facilitatorConfirmedById String?         @db.ObjectId
-  status                  FundsEntryStatus @default(DECLARED)
-  disputeNote             String?
+  relatedEntryId           String?          @db.ObjectId
+  payerDeclaredAt          DateTime         @default(now())
+  facilitatorConfirmedAt   DateTime?
+  facilitatorConfirmedById String?          @db.ObjectId
+  status                   FundsEntryStatus @default(DECLARED)
+  disputeNote              String?
   // 48h reminder to the facilitator, then escalation to a platform admin
-  reminderSentAt          DateTime?
-  escalatedAt             DateTime?
-  createdAt               DateTime         @default(now())
+  reminderSentAt           DateTime?
+  escalatedAt              DateTime?
+  createdAt                DateTime         @default(now())
 
   account FacilitatorAccount? @relation(fields: [facilitatorAccountId], references: [id])
 
@@ -1008,21 +1056,21 @@ model PlatformConfig {
 
 // PENDING when a contribution is confirmed, EARNED only when the cycle/pool completes, REFUNDED when it is dissolved.
 model CommissionAccrual {
-  id           String           @id @default(auto()) @map("_id") @db.ObjectId
-  groupId      String           @db.ObjectId
-  purposeType  FundsPurpose
-  purposeId    String           @db.ObjectId
-  fundsEntryId String           @unique @db.ObjectId
-  payerUserId  String           @db.ObjectId
-  amountKobo   BigInt
-  status       CommissionStatus @default(PENDING)
+  id              String           @id @default(auto()) @map("_id") @db.ObjectId
+  groupId         String           @db.ObjectId
+  purposeType     FundsPurpose
+  purposeId       String           @db.ObjectId
+  fundsEntryId    String           @unique @db.ObjectId
+  payerUserId     String           @db.ObjectId
+  amountKobo      BigInt
+  status          CommissionStatus @default(PENDING)
   // COLLECTOR_CUSTODY accruals are billed to the collector in a monthly CommissionInvoice. ESCROW accruals are split at settlement.
-  fundsMode    FundsMode        @default(ESCROW)
-  collectorUserId String?       @db.ObjectId
-  invoiceId    String?          @db.ObjectId
-  earnedAt     DateTime?
-  refundedAt   DateTime?
-  createdAt    DateTime         @default(now())
+  fundsMode       FundsMode        @default(ESCROW)
+  collectorUserId String?          @db.ObjectId
+  invoiceId       String?          @db.ObjectId
+  earnedAt        DateTime?
+  refundedAt      DateTime?
+  createdAt       DateTime         @default(now())
 
   @@index([purposeType, purposeId, status])
   @@index([groupId, status])
@@ -1389,24 +1437,24 @@ model ImportBatch {
 }
 
 model StagedRow {
-  id              String          @id @default(auto()) @map("_id") @db.ObjectId
-  batchId         String          @db.ObjectId
-  pageNumber      Int?
-  rawText         String?
+  id               String          @id @default(auto()) @map("_id") @db.ObjectId
+  batchId          String          @db.ObjectId
+  pageNumber       Int?
+  rawText          String?
   // Where on the page this row was read from, so a reviewer sees the cropped region beside the suggestion
-  box             Json?
+  box              Json?
   // What was read or typed, exactly. Issues are always re-derived from this, so they never go stale after an edit.
-  rawFields       Json
-  parsedJson      Json
-  confidence      Json
-  issues          String[]
-  status          StagedRowStatus @default(SUGGESTED)
-  reviewedById    String?         @db.ObjectId
-  reviewedAt      DateTime?
-  matchedUserId   String?         @db.ObjectId
-  matchedLegacyId String?         @db.ObjectId
-  matchScore      Float?
-  committedEntryId String?        @db.ObjectId
+  rawFields        Json
+  parsedJson       Json
+  confidence       Json
+  issues           String[]
+  status           StagedRowStatus @default(SUGGESTED)
+  reviewedById     String?         @db.ObjectId
+  reviewedAt       DateTime?
+  matchedUserId    String?         @db.ObjectId
+  matchedLegacyId  String?         @db.ObjectId
+  matchScore       Float?
+  committedEntryId String?         @db.ObjectId
 
   @@index([batchId, status])
 }
@@ -1438,17 +1486,17 @@ model HistoricalLedgerEntry {
 
 // A person in the old records who is not yet a user. They claim their history by signing in with their phone.
 model LegacyMember {
-  id                  String    @id @default(auto()) @map("_id") @db.ObjectId
-  groupId             String    @db.ObjectId
-  name                String
-  phone               String?
-  joinDate            DateTime?
-  claimedByUserId     String?   @db.ObjectId
-  claimedAt           DateTime?
+  id                 String    @id @default(auto()) @map("_id") @db.ObjectId
+  groupId            String    @db.ObjectId
+  name               String
+  phone              String?
+  joinDate           DateTime?
+  claimedByUserId    String?   @db.ObjectId
+  claimedAt          DateTime?
   // Duplicates are merged by pointer, not by rewriting history
-  mergedIntoUserId    String?   @db.ObjectId
-  mergedIntoLegacyId  String?   @db.ObjectId
-  createdAt           DateTime  @default(now())
+  mergedIntoUserId   String?   @db.ObjectId
+  mergedIntoLegacyId String?   @db.ObjectId
+  createdAt          DateTime  @default(now())
 
   @@index([groupId])
   @@index([phone])
@@ -1572,43 +1620,43 @@ enum SettlementStatus {
 
 // A trade master must be approved by an admin or the Trust Board before they can start a contract.
 model TradeMasterProfile {
-  id             String       @id @default(auto()) @map("_id") @db.ObjectId
-  userId         String       @unique @db.ObjectId
+  id              String       @id @default(auto()) @map("_id") @db.ObjectId
+  userId          String       @unique @db.ObjectId
   tradeCategories String[]
-  status         MasterStatus @default(PENDING)
-  appliedAt      DateTime     @default(now())
-  decidedById    String?      @db.ObjectId
-  decidedAt      DateTime?
-  decisionNote   String?
+  status          MasterStatus @default(PENDING)
+  appliedAt       DateTime     @default(now())
+  decidedById     String?      @db.ObjectId
+  decidedAt       DateTime?
+  decisionNote    String?
 }
 
 model ApprenticeshipContract {
-  id                     String         @id @default(auto()) @map("_id") @db.ObjectId
-  masterId               String         @db.ObjectId
-  apprenticeId           String         @db.ObjectId
-  guarantorId            String         @db.ObjectId
+  id                      String         @id @default(auto()) @map("_id") @db.ObjectId
+  masterId                String         @db.ObjectId
+  apprenticeId            String         @db.ObjectId
+  guarantorId             String         @db.ObjectId
   // Required when the apprentice is under 18. The minor's date of birth is used once to decide this and is never copied here.
-  guardianId             String?        @db.ObjectId
-  minorApprentice        Boolean        @default(false)
-  communityGroupId       String         @db.ObjectId
-  tradeCategory          String
-  tenure                 TenureMonths
-  durationMonths         Int
-  status                 ContractStatus @default(DRAFT)
+  guardianId              String?        @db.ObjectId
+  minorApprentice         Boolean        @default(false)
+  communityGroupId        String         @db.ObjectId
+  tradeCategory           String
+  tenure                  TenureMonths
+  durationMonths          Int
+  status                  ContractStatus @default(DRAFT)
   // Set when the contract becomes ACTIVE, never at creation
-  startDate              DateTime?
-  endDate                DateTime?
+  startDate               DateTime?
+  endDate                 DateTime?
   monthlyContributionKobo BigInt
-  targetSettlementKobo   BigInt
+  targetSettlementKobo    BigInt
   // Optional welfare stipend for the apprentice
-  monthlyStipendKobo     BigInt?
-  termsAndConditions     String
-  pausedAt               DateTime?
-  pausedDays             Int            @default(0)
-  statusReason           String?
-  statusChangedById      String?        @db.ObjectId
-  createdAt              DateTime       @default(now())
-  updatedAt              DateTime       @updatedAt
+  monthlyStipendKobo      BigInt?
+  termsAndConditions      String
+  pausedAt                DateTime?
+  pausedDays              Int            @default(0)
+  statusReason            String?
+  statusChangedById       String?        @db.ObjectId
+  createdAt               DateTime       @default(now())
+  updatedAt               DateTime       @updatedAt
 
   signatures ContractSignature[]
   milestones ContractMilestone[]
@@ -1726,44 +1774,44 @@ enum DestinationKind {
 
 // One row per month of the agreement. Whether it is paid is worked out from the ledger, never stored.
 model ContributionDue {
-  id             String    @id @default(auto()) @map("_id") @db.ObjectId
-  contractId     String    @db.ObjectId
-  fundId         String    @db.ObjectId
-  number         Int
-  dueDate        DateTime
-  amountKobo     BigInt
+  id            String    @id @default(auto()) @map("_id") @db.ObjectId
+  contractId    String    @db.ObjectId
+  fundId        String    @db.ObjectId
+  number        Int
+  dueDate       DateTime
+  amountKobo    BigInt
   // Which reminders have gone out (3 days before, on the day, 2 days late)
-  remindersSent  Int[]
+  remindersSent Int[]
   // Set once when it is two days late and unpaid. It flags the master to the Trust Board; it never touches money.
-  flaggedAt      DateTime?
-  createdAt      DateTime  @default(now())
+  flaggedAt     DateTime?
+  createdAt     DateTime  @default(now())
 
   @@unique([fundId, number])
   @@index([contractId, dueDate])
 }
 
 model SettlementRelease {
-  id                    String           @id @default(auto()) @map("_id") @db.ObjectId
-  fundId                String           @db.ObjectId
-  contractId            String           @db.ObjectId
-  status                ReleaseStatus    @default(AWAITING_DESTINATION)
-  openedById            String           @db.ObjectId
-  destinationKind       DestinationKind?
-  bankCode              String?
-  accountNumber         String?
+  id                  String           @id @default(auto()) @map("_id") @db.ObjectId
+  fundId              String           @db.ObjectId
+  contractId          String           @db.ObjectId
+  status              ReleaseStatus    @default(AWAITING_DESTINATION)
+  openedById          String           @db.ObjectId
+  destinationKind     DestinationKind?
+  bankCode            String?
+  accountNumber       String?
   // The name the BANK returns for that account number, not what anyone typed
-  accountName           String?
-  destinationNote       String?
-  nameMismatch          Boolean          @default(false)
-  graduateConfirmedAt   DateTime?
-  guardianConfirmedAt   DateTime?
-  approvalsRequired     Int
+  accountName         String?
+  destinationNote     String?
+  nameMismatch        Boolean          @default(false)
+  graduateConfirmedAt DateTime?
+  guardianConfirmedAt DateTime?
+  approvalsRequired   Int
   // Fixed only at the moment the disbursement starts: whatever is confirmed in the fund then
-  amountKobo            BigInt?
-  fundsEntryId          String?          @db.ObjectId
-  failureReason         String?
-  createdAt             DateTime         @default(now())
-  updatedAt             DateTime         @updatedAt
+  amountKobo          BigInt?
+  fundsEntryId        String?          @db.ObjectId
+  failureReason       String?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
 
   @@index([fundId, status])
 }

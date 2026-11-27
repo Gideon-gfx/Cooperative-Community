@@ -7,7 +7,7 @@ import { objectId } from '../../lib/validators';
 import { verifyPin } from '../../lib/security';
 import { round2 } from '../../lib/money';
 import { authenticate, roleGuard } from '../../middleware/auth.middleware';
-import { remainingToPay } from './ajo.logic';
+import { payoutDateFor, remainingToPay } from './ajo.logic';
 import {
   acceptRules, addManualEntry, confirmReceipt, createAjoPool, decideSwap, exportPoolCsv, poolLedger, recordPaystackPayment, recordPayment, recordPayout,
   rejectPayment, requestSwap, respondSwap, verifyContribution,
@@ -65,6 +65,7 @@ ajoRouter.post('/pools/create', roleGuard(['COLLECTOR', 'ADMIN']), async (req, r
       collectorFeePct: z.number().min(0).max(10).default(2),
       memberIds: z.array(objectId).min(2),
       startDate: z.coerce.date(),
+      endDate: z.coerce.date().optional(),
       preserveOrder: z.boolean().optional(),
       rulesText: z.string().max(2000).optional(),
       lateFeeAmount: z.number().min(0).optional(),
@@ -73,7 +74,13 @@ ajoRouter.post('/pools/create', roleGuard(['COLLECTOR', 'ADMIN']), async (req, r
       guarantors: z.record(z.string(), objectId).optional(),
     })
     .parse(req.body);
-  const { groupId, ...params } = b;
+  const { groupId, endDate, ...params } = b;
+  if (endDate) {
+    const expectedEnd = payoutDateFor(params.startDate, params.cycleFrequency, new Set(params.memberIds).size);
+    if (endDate.getTime() !== expectedEnd.getTime()) {
+      throw new HttpError(400, 'End date must match the selected frequency and one payout per member.');
+    }
+  }
   await assertCanStartCycle(req.user!); // new cycles only: running cycles and members are never blocked
   res.status(201).json({ pool: await createAjoPool(req.user!.id, groupId, params) });
 });

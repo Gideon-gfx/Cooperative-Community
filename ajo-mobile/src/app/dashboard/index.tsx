@@ -9,7 +9,9 @@ import { useAuth } from '../../auth/AuthContext';
 import { Button, Card, Loading, Screen, StatusBadge, s } from '../../components/ui';
 import { ReadAloud, SectionTitle } from '../../components/widgets';
 import { ReadOnlyBanner, StatusCard } from '../../components/igba';
-import { fmt, noticeText, useNotices } from '../../components/NotificationBell';
+import { GroupActionSheet } from '../../components/GroupActions';
+import { fmt, noticeIcon, noticeText, useNotices } from '../../components/NotificationBell';
+import { GroupJoinRequestCard, useGroupJoinRequests } from '../../components/GroupJoinRequests';
 import { colors, fonts, TAP } from '../../theme';
 
 
@@ -42,8 +44,10 @@ export default function Home() {
   const { user, t } = useAuth();
   const router = useRouter();
   const [amountsVisible, setAmountsVisible] = useState(true);
+  const [actionGroup, setActionGroup] = useState<{ id: string; name: string; adminId: string } | null>(null);
 
   const ajo = useNotices();
+  const joinRequests = useGroupJoinRequests();
   const groups = useQuery({ queryKey: ['my-groups'], queryFn: async () => (await api.get<{ groups: { id: string; name: string; adminId: string }[] }>('/groups/mine')).data.groups });
   const profile = useQuery({ queryKey: ['profile'], queryFn: async () => (await api.get<{ user: { walletBalance: number; hasPin: boolean }; trust: { label: string; onTimePct: number } }>('/auth/profile')).data });
   const transactions = useQuery({ queryKey: ['my-transactions'], queryFn: async () => (await api.get<{ entries: Transaction[] }>('/ledger/mine/recent')).data.entries });
@@ -71,7 +75,7 @@ export default function Home() {
           <Text style={s.h1} numberOfLines={1}>{user?.fullName.split(' ')[0] ?? ''}</Text>
         </View>
         <ReadAloud text={spoken} />
-        <Pressable onPress={() => router.push('/settings')} style={{ minWidth: TAP, minHeight: TAP, alignItems: 'center', justifyContent: 'center' }} accessibilityLabel={t('settings')}><Text style={{ fontSize: 24 }}>⚙️</Text></Pressable>
+        <Pressable onPress={() => router.push('/settings')} style={{ minWidth: TAP, minHeight: TAP, alignItems: 'center', justifyContent: 'center' }} accessibilityLabel={t('settings')}><Ionicons name="settings-outline" size={24} color={colors.cocoa} /></Pressable>
       </View>
 
       <Card style={{ backgroundColor: colors.cocoaNight, borderColor: colors.cocoaNight }}>
@@ -116,16 +120,30 @@ export default function Home() {
       {firstDue && (
         <Pressable onPress={() => router.push(`/ajo/${firstDue.poolId}`)}>
           <Card style={{ backgroundColor: firstDue.kind === 'MISSED' ? '#FDE4E1' : colors.accentLight }}>
-            <Text style={s.h3}>{noticeText(firstDue).title}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name={noticeIcon(firstDue.kind)} size={20} color={firstDue.kind === 'MISSED' ? colors.red : colors.primary} />
+              <Text style={s.h3}>{noticeText(firstDue).title}</Text>
+            </View>
             <Text style={s.body}>{noticeText(firstDue).body}</Text>
           </Card>
         </Pressable>
       )}
 
+      {joinRequests.isError && <Text style={s.muted}>Group invitations could not be loaded: {errMsg(joinRequests.error)}</Text>}
+      {!!joinRequests.data?.length && (
+        <>
+          <SectionTitle>Group invitations ({joinRequests.data.length})</SectionTitle>
+          {joinRequests.data.map((request) => <GroupJoinRequestCard key={request.id} request={request} />)}
+        </>
+      )}
+
       {profile.data && !profile.data.user.hasPin && (
         <Pressable onPress={() => router.push('/settings')}>
           <Card style={{ backgroundColor: colors.accentLight, borderColor: colors.accent }}>
-            <Text style={[s.body, { fontFamily: fonts.bodyBold }]}>🔒 Set a 4-digit PIN</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name="lock-closed-outline" size={20} color={colors.primary} />
+              <Text style={[s.body, { fontFamily: fonts.bodyBold }]}>Set a 4-digit PIN</Text>
+            </View>
             <Text style={s.muted}>It protects your account and is needed for money actions.</Text>
           </Card>
         </Pressable>
@@ -133,19 +151,22 @@ export default function Home() {
 
       <ReadOnlyBanner />
       {needSign && <StatusCard tone="yellow" title={t('ib_pleaseSign')} body={t(`ib_consent_${needSign.type}`)} speakText={t('ib_pleaseSign')} onPress={() => router.push({ pathname: '/consent/[type]', params: { type: needSign.type, ...(needSign.groupId ? { groupId: needSign.groupId } : {}) } })} />}
-      {isCollector && <Button title={`🧰 ${t('collectorTools')}`} variant="accent" onPress={() => router.push('/collector')} />}
-      {isFacilitator && <Button title={`🤝 ${t('ib_facilitator')}`} variant="outline" onPress={() => router.push('/facilitator')} />}
-      {isBoard && <Button title={`⚖️ ${t('ib_trustBoard')}`} variant="accent" onPress={() => router.push('/trust')} />}
-      <Button title={`🧵 ${t('ib_myApprenticeship')}`} variant="outline" onPress={() => router.push('/igba')} />
-      <Button title={`💸 ${t('ib_feePreview')}`} variant="outline" onPress={() => router.push('/fees')} />
-      {user?.role === 'TRANSPORTER' && <Button title="🚚 My delivery jobs" variant="accent" onPress={() => router.push('/jobs')} />}
+      {isCollector && <Button title={t('collectorTools')} icon="build-outline" variant="accent" onPress={() => router.push('/collector')} />}
+      {isFacilitator && <Button title={t('ib_facilitator')} icon="people-outline" variant="outline" onPress={() => router.push('/facilitator')} />}
+      {isBoard && <Button title={t('ib_trustBoard')} icon="shield-checkmark-outline" variant="accent" onPress={() => router.push('/trust')} />}
+      <Button title={t('ib_myApprenticeship')} icon="school-outline" variant="outline" onPress={() => router.push('/igba')} />
+      <Button title={t('ib_feePreview')} icon="cash-outline" variant="outline" onPress={() => router.push('/fees')} />
+      {user?.role === 'TRANSPORTER' && <Button title="My delivery jobs" icon="car-outline" variant="accent" onPress={() => router.push('/jobs')} />}
 
-      <SectionTitle>👥 {t('myGroups')}</SectionTitle>
+      <SectionTitle right={<Ionicons name="people-outline" size={22} color={colors.primary} />}>{t('myGroups')}</SectionTitle>
       {groups.data?.length ? groups.data.map((g) => (
-        <Pressable key={g.id} onPress={() => router.push(`/groups/${g.id}`)}><Card><Text style={s.h3}>{g.name}{g.adminId === user?.id ? '  · Collector' : ''}</Text></Card></Pressable>
+        <Pressable key={g.id} onPress={() => router.push(`/groups/${g.id}`)} onLongPress={() => setActionGroup(g)} delayLongPress={450}>
+          <Card><Text style={s.h3}>{g.name}{g.adminId === user?.id ? '  · Collector' : ''}</Text></Card>
+        </Pressable>
       )) : <Text style={s.muted}>{t('askCollector')}</Text>}
 
-      <Button title={`⚖️ ${t('disputes')}`} variant="outline" onPress={() => router.push('/disputes')} />
+      <Button title={t('disputes')} icon="alert-circle-outline" variant="outline" onPress={() => router.push('/disputes')} />
+      <GroupActionSheet group={actionGroup} onClose={() => setActionGroup(null)} />
 
     </Screen>
   );

@@ -51,7 +51,7 @@ beforeAll(async () => {
   rs = await MongoMemoryReplSet.create({ binary: { version: '6.0.14' }, instanceOpts: [{ launchTimeout: 60000 }], replSet: { count: 1, storageEngine: 'wiredTiger' } });
   const url = `${rs.getUri().split('/?')[0]}/ajo?replicaSet=testset`;
   Object.assign(process.env, { DATABASE_URL: url, UPLOAD_DIR: path.join(os.tmpdir(), 'ajo-int-uploads'), AJO_PLATFORM_FEE_RATE: '0', CCGB_PLATFORM_FEE_RATE: '0', WEBHOOK_SECRET: 'hook-secret', JWT_SECRET: 'test-secret' });
-  await promisify(execFile)(path.resolve('node_modules/.bin/prisma'), ['db', 'push', '--skip-generate', '--accept-data-loss'], { env: process.env, timeout: 150000 });
+  await promisify(execFile)(process.execPath, [path.resolve('node_modules/prisma/build/index.js'), 'db', 'push', '--skip-generate', '--accept-data-loss'], { env: process.env, timeout: 150000 });
   ({ prisma } = require('../lib/prisma'));
   const { app } = require('../app');
   server = app.listen(0);
@@ -179,10 +179,35 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     expect(group.currency).toBe('NGN');
   });
 
-  it('collector invites members, and creates an assisted account for someone with a basic phone', async () => {
+  it('members must accept group invitations before joining, while collectors can still create assisted accounts', async () => {
+    const lookup = await call('GET', `/api/groups/${group.id}/member-lookup?phoneNumber=08022222222`, baba.token);
+    expect(lookup.json).toMatchObject({ member: { id: ada.user.id, fullName: 'Ada Member' }, alreadyMember: false, requestStatus: null });
+    expect((await call('GET', `/api/groups/${group.id}/member-lookup?phoneNumber=08044444444`, baba.token)).json).toMatchObject({ member: null, reason: 'NOT_REGISTERED' });
+
     const inv = await call('POST', `/api/groups/${group.id}/invite`, baba.token, { phoneNumbers: ['08022222222', '08033333333', 'bogus'] });
-    expect(inv.json).toMatchObject({ added: 2, invalid: ['bogus'] });
-    expect((await call('POST', `/api/groups/${group.id}/invite`, ada.token, { phoneNumbers: ['08044444444'] })).status).toBe(403); // not the admin
+    expect(inv.json).toMatchObject({ requested: 2, alreadyPending: 0, alreadyMembers: 0, unregistered: [], invalid: ['bogus'] });
+    expect((await prisma.groupMember.findUnique({ where: { groupId_userId: { groupId: group.id, userId: ada.user.id } } }))).toBeNull();
+    const adaRequests = await call('GET', '/api/groups/my-member-requests', ada.token);
+    expect(adaRequests.json.requests[0]).toMatchObject({
+      group: { id: group.id, name: 'Market Women' },
+      requestedBy: { id: baba.user.id, fullName: 'Baba Alajo' },
+    });
+    const requestId = adaRequests.json.requests[0].id;
+    expect((await call('POST', `/api/groups/${group.id}/member-requests`, baba.token, { phoneNumber: '08022222222' })).json.alreadyPending).toBe(true);
+    expect((await call('POST', `/api/groups/${group.id}/member-requests`, baba.token, { phoneNumber: '08044444444' })).status).toBe(404);
+    expect((await call('POST', `/api/groups/${group.id}/invite`, ada.token, { phoneNumbers: ['08055550000'] })).status).toBe(403); // not the admin
+    expect((await call('POST', `/api/groups/member-requests/${requestId}/respond`, bola.token, { decision: 'ACCEPT' })).status).toBe(403);
+    expect((await call('POST', `/api/groups/member-requests/${requestId}/respond`, ada.token, { decision: 'ACCEPT' })).status).toBe(200);
+    expect((await call('POST', `/api/groups/member-requests/${requestId}/respond`, ada.token, { decision: 'ACCEPT' })).status).toBe(409);
+
+    const bolaRequests = await call('GET', '/api/groups/my-member-requests', bola.token);
+    const bolaRequestId = bolaRequests.json.requests.find((item: any) => item.group.id === group.id)?.id;
+    expect(bolaRequestId).toBeTruthy();
+    expect((await call('POST', `/api/groups/member-requests/${bolaRequestId}/respond`, bola.token, { decision: 'ACCEPT' })).status).toBe(200);
+
+    const members = await call('GET', `/api/agent/members?groupId=${group.id}`, baba.token);
+    expect(members.json.members.find((member: any) => member.id === baba.user.id)).toMatchObject({ role: 'COLLECTOR', isAdmin: true });
+    expect(members.json.members.find((member: any) => member.id === bola.user.id)).toMatchObject({ role: 'MEMBER', isAdmin: false });
 
     const created = await call('POST', '/api/agent/members', baba.token, { groupId: group.id, fullName: 'Mama Ngozi', phoneNumber: '08055555555', language: 'IG' });
     expect(created.status).toBe(201);
@@ -210,8 +235,19 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     await prisma.user.update({ where: { id: ada.user.id }, data: { email: 'ada-updates@example.com' } });
     await prisma.user.update({ where: { id: bola.user.id }, data: { email: 'bola-updates@example.com' } });
     const memberIds = [ada.user.id, bola.user.id, assistedId];
+    const startDate = new Date();
+    const endDate = new Date(startDate);
+    endDate.setUTCDate(endDate.getUTCDate() + 7 * memberIds.length);
+    const mismatchedEndDate = new Date(endDate);
+    mismatchedEndDate.setUTCDate(mismatchedEndDate.getUTCDate() - 1);
+    const invalidRange = await call('POST', '/api/ajo/pools/create', baba.token, {
+      groupId: group.id, title: 'Weekly Àjọ', amountPerMember: 2000, cycleFrequency: 'WEEKLY', collectorFeePct: 2, memberIds,
+      startDate: startDate.toISOString(), endDate: mismatchedEndDate.toISOString(),
+    });
+    expect(invalidRange.status).toBe(400);
     const r = await call('POST', '/api/ajo/pools/create', baba.token, {
-      groupId: group.id, title: 'Weekly Àjọ', amountPerMember: 2000, cycleFrequency: 'WEEKLY', collectorFeePct: 2, memberIds, startDate: new Date().toISOString(), preserveOrder: true, graceDays: 1,
+      groupId: group.id, title: 'Weekly Àjọ', amountPerMember: 2000, cycleFrequency: 'WEEKLY', collectorFeePct: 2, memberIds,
+      startDate: startDate.toISOString(), endDate: endDate.toISOString(), preserveOrder: true, graceDays: 1,
     });
     expect(r.status).toBe(201);
     pool = r.json.pool;
@@ -289,6 +325,66 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     expect(chat.json.collector).toMatchObject({ groups: 1, completedPayouts: 1, verified: true });
   });
 
+  it('supports group message replies, pinning and delete-for-everyone with sender-only deletion', async () => {
+    const sent = await call('POST', `/api/groups/${group.id}/messages`, bola.token, { content: 'Please check this update', messageType: 'TEXT' });
+    expect(sent.status).toBe(201);
+    expect(sent.json.message.deliveryStatus).toBe('SENT');
+    const messageId = sent.json.message.id;
+    await call('GET', `/api/groups/${group.id}`, ada.token);
+    await call('GET', `/api/groups/${group.id}`, baba.token);
+    const assistedToken = require('jsonwebtoken').sign({ userId: assistedId, role: 'MEMBER', phone: '+2348055555555' }, 'test-secret');
+    await call('GET', `/api/groups/${group.id}`, assistedToken);
+    const delivered = await call('GET', `/api/groups/${group.id}`, bola.token);
+    expect(delivered.json.messages.find((m: any) => m.id === messageId).deliveryStatus).toBe('DELIVERED');
+
+    const reply = await call('POST', `/api/groups/${group.id}/messages`, ada.token, {
+      content: 'I will check',
+      messageType: 'TEXT',
+      replyToId: messageId,
+    });
+    expect(reply.status).toBe(201);
+    expect(reply.json.message.replyTo).toMatchObject({ id: messageId, senderName: 'Bola Member', preview: 'Please check this update' });
+
+    expect((await call('PATCH', `/api/groups/${group.id}/messages/${messageId}/pin`, ada.token, { pinned: true })).status).toBe(200);
+    expect((await call('DELETE', `/api/groups/${group.id}/messages/${messageId}`, ada.token)).status).toBe(404);
+    expect((await call('DELETE', `/api/groups/${group.id}/messages/${messageId}`, bola.token)).status).toBe(200);
+
+    const chat = await call('GET', `/api/groups/${group.id}`, ada.token);
+    const deleted = chat.json.messages.find((m: any) => m.id === messageId);
+    const replyMessage = chat.json.messages.find((m: any) => m.id === reply.json.message.id);
+    expect(deleted).toMatchObject({ isDeleted: true, isPinned: false, content: null, audioUrl: null });
+    expect(replyMessage.replyTo).toMatchObject({ id: messageId, preview: 'Message deleted', isDeleted: true });
+  });
+
+  it('reports, transfers, leaves and archives groups without deleting financial history', async () => {
+    const created = await call('POST', '/api/groups/create', baba.token, { name: 'Group Actions Test' });
+    expect(created.status).toBe(201);
+    const actionGroup = created.json.group;
+    const successor = await prisma.user.create({
+      data: { phoneNumber: '+2348088881000', fullName: 'Successor Collector', role: 'COLLECTOR', collectorApproved: true, isVerified: true },
+    });
+    await prisma.groupMember.create({ data: { groupId: actionGroup.id, userId: successor.id } });
+    const jwt = require('jsonwebtoken');
+    const successorToken = jwt.sign({ userId: successor.id, role: 'COLLECTOR', phone: successor.phoneNumber }, 'test-secret');
+    const admin = await prisma.user.create({ data: { phoneNumber: '+2348088881001', fullName: 'Review Admin', role: 'ADMIN', isVerified: true } });
+    const adminToken = jwt.sign({ userId: admin.id, role: 'ADMIN', phone: admin.phoneNumber }, 'test-secret');
+
+    const report = await call('POST', `/api/groups/${actionGroup.id}/report`, baba.token, { reason: 'Suspicious group activity' });
+    expect(report.status).toBe(201);
+    expect((await call('GET', '/api/groups/reports', adminToken)).json.reports.some((entry: any) => entry.id === report.json.reportId)).toBe(true);
+
+    expect((await call('POST', `/api/groups/${actionGroup.id}/transfer-and-leave`, baba.token, { newAdminId: successor.id })).status).toBe(200);
+    expect((await prisma.communityGroup.findUnique({ where: { id: actionGroup.id } })).adminId).toBe(successor.id);
+    expect(await prisma.groupMember.findUnique({ where: { groupId_userId: { groupId: actionGroup.id, userId: baba.user.id } } })).toBeNull();
+    expect((await call('GET', '/api/groups/mine', baba.token)).json.groups.some((g: any) => g.id === actionGroup.id)).toBe(false);
+
+    expect((await call('DELETE', `/api/groups/${actionGroup.id}`, successorToken)).status).toBe(200);
+    expect((await call('GET', '/api/groups/mine', successorToken)).json.groups.some((g: any) => g.id === actionGroup.id)).toBe(false);
+    expect((await call('GET', `/api/groups/${actionGroup.id}`, successorToken)).json.group.archivedAt).toBeTruthy();
+    expect((await call('POST', `/api/groups/${actionGroup.id}/messages`, successorToken, { content: 'No longer active' })).status).toBe(410);
+    expect(await prisma.communityGroup.findUnique({ where: { id: actionGroup.id } })).toBeTruthy();
+  });
+
   it('collector exports a CSV; attests balance; members cannot', async () => {
     const csv = await call('GET', `/api/ajo/pools/${pool.id}/export.csv`, baba.token);
     expect(csv.status).toBe(200);
@@ -327,6 +423,14 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     expect((await call('GET', `/api/ajo/pools/${pool.id}`, driver.token)).status).toBe(403);
   });
 
+  it('lets a member set or change their PIN without relying on email delivery', async () => {
+    const user = await prisma.user.create({ data: { phoneNumber: '+2348077770099', fullName: 'No Email PIN User', isVerified: true } });
+    const token = require('jsonwebtoken').sign({ userId: user.id, role: 'MEMBER', phone: user.phoneNumber }, 'test-secret');
+
+    expect((await call('POST', '/api/auth/set-pin', token, { pin: '7391' })).status).toBe(200);
+    expect((await call('POST', '/api/auth/set-pin', token, { pin: '8642', currentPin: '7391' })).status).toBe(200);
+  });
+
   it('sets a PIN only after email verification and runs the assistant approval/request workflow', async () => {
     const applicant = await login('08077770001', 'Assistant Applicant');
     const requester = await login('08077770002', 'Assistance Requester');
@@ -335,6 +439,7 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     const adminUser = await prisma.user.create({
       data: { phoneNumber: '+2348077770004', fullName: 'Assistant Admin', role: 'ADMIN', isVerified: true },
     });
+
     const adminToken = jwt.sign({ userId: adminUser.id, role: 'ADMIN', phone: adminUser.phoneNumber }, 'test-secret');
 
     expect((await call('POST', '/api/auth/change-pin', applicant.token, { code: '000000', newPin: '9876' })).status).toBe(400);

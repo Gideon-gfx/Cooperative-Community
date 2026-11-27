@@ -26,15 +26,15 @@ export default function Settings() {
   const { mustChange } = useLocalSearchParams<{ mustChange?: string }>();
   const [section, setSection] = useState<Section>(null);
   const [fullName, setFullName] = useState(user?.fullName ?? '');
-  const [pinCode, setPinCode] = useState('');
+  const [currentPin, setCurrentPin] = useState('');
   const [pin, setPin] = useState('');
   const [pinAgain, setPinAgain] = useState('');
-  const [pinCodeSent, setPinCodeSent] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notificationsBusy, setNotificationsBusy] = useState(false);
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const profile = useQuery({ queryKey: ['profile'], queryFn: async () => (await api.get<{ user: { hasPin: boolean }; trust: Trust; collector: { verified: boolean; groups: number; completedPayouts: number; confirmedPayouts: number } | null }>('/auth/profile')).data });
+  const hasPin = profile.data?.user.hasPin ?? user?.hasPin;
 
   const patch = async (body: Record<string, unknown>) => {
     try {
@@ -45,22 +45,13 @@ export default function Settings() {
     } catch (e) { Alert.alert('Error', errMsg(e)); }
   };
 
-  const sendPinCode = async () => {
-    setBusy(true);
-    try {
-      const { data } = await api.post<{ email: string }>('/auth/request-pin-change');
-      setPinCodeSent(true);
-      Alert.alert('Code sent', `We sent a PIN confirmation code to ${data.email}.`);
-    } catch (e) { Alert.alert('Error', errMsg(e)); } finally { setBusy(false); }
-  };
-
   const savePin = async () => {
     if (pin !== pinAgain) return Alert.alert('PINs do not match', 'Enter the same 4-digit PIN in both fields.');
     setBusy(true);
     try {
-      await api.post('/auth/change-pin', { code: pinCode, newPin: pin });
+      await api.post('/auth/set-pin', { pin, ...(hasPin && !mustChange ? { currentPin } : {}) });
       await updateUser({ hasPin: true });
-      setPinCode(''); setPin(''); setPinAgain(''); setPinCodeSent(false);
+      setCurrentPin(''); setPin(''); setPinAgain('');
       qc.invalidateQueries({ queryKey: ['profile'] });
       Alert.alert('PIN saved', 'Your PIN has been set securely.');
       if (mustChange) router.replace('/dashboard');
@@ -103,7 +94,6 @@ export default function Settings() {
     }
   };
 
-  const hasPin = profile.data?.user.hasPin ?? user?.hasPin;
   const needsLocation = user?.role === 'COLLECTOR' || user?.role === 'TRANSPORTER';
   const toggle = (target: Exclude<Section, null>) => setSection((active) => active === target ? null : target);
   const accordion = (target: Exclude<Section, null>, title: string, icon: React.ComponentProps<typeof Ionicons>['name'], summary?: string) => {
@@ -171,19 +161,12 @@ export default function Settings() {
       {accordion('pin', hasPin ? 'Set or update PIN' : 'Set your PIN', 'lock-closed-outline', hasPin ? 'A PIN is set for money actions' : 'Protect money actions with a PIN')}
       {section === 'pin' && (
         <Card style={{ gap: 10, marginTop: -8 }}>
-          <Text style={s.body}>{mustChange ? 'Set your personal PIN to continue.' : 'We will email you a one-time code before you set or change your PIN.'}</Text>
-          {!pinCodeSent ? (
-            <Button title="Send code to my email" variant="accent" onPress={sendPinCode} loading={busy} disabled={!user?.email} />
-          ) : (
-            <>
-              <Field label="6-digit email code" value={pinCode} onChangeText={(value) => setPinCode(value.replace(/\D/g, ''))} keyboardType="number-pad" maxLength={6} />
-              <Field label="New 4-digit PIN" value={pin} onChangeText={(value) => setPin(value.replace(/\D/g, ''))} keyboardType="number-pad" secure maxLength={4} />
-              <Field label="Confirm new PIN" value={pinAgain} onChangeText={(value) => setPinAgain(value.replace(/\D/g, ''))} keyboardType="number-pad" secure maxLength={4} />
-              <Button title="Save PIN" onPress={savePin} loading={busy} disabled={pinCode.length !== 6 || pin.length !== 4 || pinAgain.length !== 4} />
-              <Pressable onPress={sendPinCode}><Text style={{ ...s.body, color: colors.zobo, fontFamily: fonts.bodyBold }}>Send a new code</Text></Pressable>
-            </>
-          )}
-          {!user?.email && <Text style={{ color: colors.red, fontFamily: fonts.bodyBold }}>Add an email to your account before setting or changing your PIN.</Text>}
+          <Text style={s.body}>{mustChange ? 'Set your personal PIN to continue.' : hasPin ? 'Enter your current PIN to confirm this change.' : 'Choose a 4-digit PIN to protect money actions.'}</Text>
+          {hasPin && !mustChange && <Field label="Current 4-digit PIN" value={currentPin} onChangeText={(value) => setCurrentPin(value.replace(/\D/g, ''))} keyboardType="number-pad" secure maxLength={4} />}
+          <Field label="New 4-digit PIN" value={pin} onChangeText={(value) => setPin(value.replace(/\D/g, ''))} keyboardType="number-pad" secure maxLength={4} />
+          <Field label="Confirm new PIN" value={pinAgain} onChangeText={(value) => setPinAgain(value.replace(/\D/g, ''))} keyboardType="number-pad" secure maxLength={4} />
+          <Button title="Save PIN" onPress={savePin} loading={busy} disabled={(!!hasPin && !mustChange && currentPin.length !== 4) || pin.length !== 4 || pinAgain.length !== 4} />
+          {hasPin && !mustChange && <Text style={s.muted}>Forgot your current PIN? Use “Forgot PIN” on the sign-in screen to reset it by SMS.</Text>}
         </Card>
       )}
 

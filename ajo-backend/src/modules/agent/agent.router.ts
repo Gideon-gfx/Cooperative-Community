@@ -56,13 +56,14 @@ agentRouter.post('/members', async (req, res) => {
 
 agentRouter.get('/members', async (req, res) => {
   const { groupId } = z.object({ groupId: objectId }).parse(req.query);
-  await assertGroupAdmin(groupId, req.user!.id);
+  const group = await assertGroupAdmin(groupId, req.user!.id);
   const members = await prisma.groupMember.findMany({ where: { groupId }, include: { user: true } });
   res.json({
     members: await Promise.all(
       members.map(async (m) => ({
         id: m.user.id, fullName: m.user.fullName, phoneNumber: m.user.phoneNumber, accountType: m.user.accountType,
-        memberStatus: m.user.memberStatus, activated: m.user.accountType === 'SELF' || !m.user.pinMustChange, trust: await getTrust(m.user.id),
+        memberStatus: m.user.memberStatus, activated: m.user.accountType === 'SELF' || !m.user.pinMustChange,
+        role: m.user.role, collectorApproved: m.user.collectorApproved, isAdmin: m.user.id === group.adminId, trust: await getTrust(m.user.id),
       })),
     ),
   });

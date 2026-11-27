@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { Modal, Pressable, ScrollView, Text, TextInput, View, type KeyboardTypeOptions, type TextInputProps } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useRouter } from 'expo-router';
 import { Alert } from './feedback';
 import { isPinRequired } from '../api/client';
@@ -10,16 +11,17 @@ import { speak } from '../speech';
 import { colors, TAP } from '../theme';
 import { Button, Sheet, s } from './ui';
 
-export function Field({ label, value, onChangeText, placeholder, keyboardType, secure, multiline, maxLength, editable = true, autoCapitalize = 'none' }: {
+export function Field({ label, value, onChangeText, placeholder, keyboardType, secure, multiline, maxLength, editable = true, autoCapitalize = 'none', onFocus, onBlur }: {
   label: string; value: string; onChangeText: (v: string) => void; placeholder?: string; keyboardType?: KeyboardTypeOptions;
   secure?: boolean; multiline?: boolean; maxLength?: number; editable?: boolean; autoCapitalize?: TextInputProps['autoCapitalize'];
+  onFocus?: TextInputProps['onFocus']; onBlur?: TextInputProps['onBlur'];
 }) {
   return (
     <View style={{ gap: 4 }}>
       <Text style={[s.body, { fontWeight: '600' }]}>{label}</Text>
       <TextInput
         style={[s.input, multiline && { minHeight: 90, textAlignVertical: 'top', paddingTop: 10 }, !editable && { backgroundColor: '#F3F4F6' }]}
-        value={value} onChangeText={onChangeText} placeholder={placeholder} keyboardType={keyboardType} secureTextEntry={secure}
+        value={value} onChangeText={onChangeText} onFocus={onFocus} onBlur={onBlur} placeholder={placeholder} keyboardType={keyboardType} secureTextEntry={secure}
         multiline={multiline} maxLength={maxLength} editable={editable} autoCapitalize={autoCapitalize}
       />
     </View>
@@ -71,7 +73,7 @@ export function ReadAloud({ text }: { text: string }) {
   const { lang, t } = useAuth();
   return (
     <Pressable onPress={() => speak(text, lang)} accessibilityLabel={t('readAloud')} style={{ minWidth: TAP, minHeight: TAP, borderRadius: 24, backgroundColor: colors.accentLight, alignItems: 'center', justifyContent: 'center' }}>
-      <Text style={{ fontSize: 24 }}>🔊</Text>
+      <Ionicons name="volume-high-outline" size={24} color={colors.primary} />
     </Pressable>
   );
 }
