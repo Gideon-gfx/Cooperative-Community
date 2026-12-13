@@ -25,7 +25,7 @@ set `EXPO_PUBLIC_API_URL` in `ajo-mobile/.env` (for example, `http://localhost:4
 Run `npm run web` from `ajo-mobile` to serve the app locally. `npm run build` from `ajo-backend` builds
 the public site and exports the full Expo app to `/app`.
 SMS delivery for notifications and account recovery requires `TERMII_API_KEY`. Account creation does not send a phone verification code.
-Email delivery uses configured SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`) or Resend (`RESEND_API_KEY`, `MAIL_FROM`). Welcome, password-reset, transactional, payment, and push-notification emails use the ÀJỌ branded template. Human group-chat messages are emailed to the other members, including text or a voice-note link. One-time signing codes and USSD replies remain SMS-only.
+Email delivery uses configured SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`) or Resend (`RESEND_API_KEY`, `MAIL_FROM`). Welcome, password-reset, transactional, payment, and push-notification emails use the ÀJỌ branded template. Human group-chat messages are emailed to the other members, including text or a voice-note link. Signing codes, temporary activation PINs, and USSD replies remain SMS-only.
 
 ### Hostinger production setup
 Register `theccajo@gmail.com` in the production app first, using the admin's own strong password and contact details. After deployment, run these from the backend directory in Hostinger's terminal:
