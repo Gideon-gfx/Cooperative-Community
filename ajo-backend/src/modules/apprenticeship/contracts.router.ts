@@ -8,7 +8,7 @@ import { authenticate, roleGuard } from '../../middleware/auth.middleware';
 import { publicBaseUrl } from '../../services/storage.service';
 import { buildContractPdf } from './contracts.pdf';
 import {
-  applyAsMaster, conductFor, logConduct, createContract, decideMaster, editDraft, getContract, loadForUser, myContracts, pauseContract, pendingMasters, resumeContract, reviewMilestone, setMyDateOfBirth,
+  applyAsMaster, cancelMasterApplication, conductFor, logConduct, createContract, decideMaster, editDraft, getContract, loadForUser, myContracts, myMasterApplication, pauseContract, pendingMasters, resumeContract, reviewMilestone, setMyDateOfBirth,
   signContract, startMilestone, submitForSignatures, submitMilestone, terminateContract, tryActivate,
 } from './contracts.service';
 
@@ -28,10 +28,12 @@ contractsRouter.use(authenticate);
 const amount = z.union([z.string().min(1).max(20), z.number()]);
 
 // ── Trade masters and date of birth ──
+contractsRouter.get('/masters/me', async (req, res) => res.json({ application: await myMasterApplication(req.user!.id) }));
 contractsRouter.post('/masters/apply', async (req, res) => {
   const b = z.object({ tradeCategories: z.array(z.string().trim().min(2).max(40)).min(1).max(10) }).parse(req.body);
   res.status(201).json({ status: (await applyAsMaster(req.user!, b.tradeCategories)).status });
 });
+contractsRouter.delete('/masters/me', async (req, res) => res.json(await cancelMasterApplication(req.user!)));
 contractsRouter.get('/masters/pending', async (req, res) => res.json({ applications: await pendingMasters(req.user!) }));
 contractsRouter.patch('/masters/:userId/decision', roleGuard(['ADMIN', 'BOARD_MEMBER']), async (req, res) => {
   const b = z.object({ approve: z.boolean(), note: z.string().trim().max(300).optional() }).parse(req.body);

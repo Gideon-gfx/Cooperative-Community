@@ -1,5 +1,5 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
-import { ActivityIndicator, KeyboardAvoidingView, Modal as RNModal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
+import { ActivityIndicator, KeyboardAvoidingView, Modal as RNModal, Platform, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View, type ScrollViewInstance, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQueryClient } from '@tanstack/react-query';
@@ -73,11 +73,12 @@ export function ProgressBar({ value, max, color = colors.orange }: { value: numb
   return <View style={s.track}><View style={{ width: `${pct}%`, height: '100%', backgroundColor: color }} /></View>;
 }
 
-export function Screen({ children, scroll = true, padded = true, loaderButtons = false, keyboardAvoiding = false, refreshable = true }: { children: ReactNode; scroll?: boolean; padded?: boolean; loaderButtons?: boolean; keyboardAvoiding?: boolean; refreshable?: boolean }) {
+export function Screen({ children, scroll = true, padded = true, loaderButtons = false, keyboardAvoiding = false, keyboardBehavior, keyboardVerticalOffset = 0, refreshable = true, fullWidth = false }: { children: ReactNode; scroll?: boolean; padded?: boolean; loaderButtons?: boolean; keyboardAvoiding?: boolean; keyboardBehavior?: 'height' | 'position' | 'padding'; keyboardVerticalOffset?: number; refreshable?: boolean; fullWidth?: boolean }) {
   const inner = padded ? { padding: 16, gap: 14 } : undefined;
-  const webFrame = Platform.OS === 'web' ? { width: '100%' as const, maxWidth: 960, alignSelf: 'center' as const } : undefined;
+  const webFrame = Platform.OS === 'web' ? fullWidth ? { width: '100%' as const, alignSelf: 'stretch' as const } : { width: '100%' as const, maxWidth: 960, alignSelf: 'center' as const } : undefined;
   const [locked, setLocked] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const scrollRef = useRef<ScrollViewInstance>(null);
   const queryClient = useQueryClient();
   const withLoader = useLoader();
   const refresh = async () => {
@@ -90,7 +91,11 @@ export function Screen({ children, scroll = true, padded = true, loaderButtons =
   };
   const content = scroll
     ? <ScrollView
+        ref={keyboardAvoiding && Platform.OS !== 'web' ? scrollRef : undefined}
         contentContainerStyle={[inner, webFrame, keyboardAvoiding ? { flexGrow: 1 } : undefined]}
+        onFocus={keyboardAvoiding && Platform.OS !== 'web' ? (event) => {
+          if (event.target != null) scrollRef.current?.scrollResponderScrollNativeHandleToKeyboard(event.target, 20, true);
+        } : undefined}
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === 'ios' ? 'interactive' : 'on-drag'}
         scrollEnabled={!locked}
@@ -104,7 +109,7 @@ export function Screen({ children, scroll = true, padded = true, loaderButtons =
     <ButtonLoaderScope.Provider value={loaderButtons}>
     <SafeAreaView style={{ flex: 1, backgroundColor: colors.background }} edges={['bottom', 'left', 'right']}>
       {keyboardAvoiding
-        ? <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>{content}</KeyboardAvoidingView>
+        ? <KeyboardAvoidingView style={{ flex: 1 }} behavior={keyboardBehavior ?? (Platform.OS === 'ios' ? 'padding' : undefined)} keyboardVerticalOffset={keyboardVerticalOffset}>{content}</KeyboardAvoidingView>
         : content}
     </SafeAreaView>
     </ButtonLoaderScope.Provider>

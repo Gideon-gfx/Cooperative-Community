@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ComponentProps } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useRouter } from 'expo-router';
 import { useQuery } from '@tanstack/react-query';
@@ -6,17 +6,37 @@ import { Ionicons } from '@expo/vector-icons';
 import { format } from 'date-fns';
 import { api, errMsg, money } from '../../api/client';
 import { useAuth } from '../../auth/AuthContext';
-import { Button, Card, Loading, Screen, StatusBadge, s } from '../../components/ui';
+import { Card, Loading, Screen, StatusBadge, s } from '../../components/ui';
 import { ReadAloud, SectionTitle } from '../../components/widgets';
 import { ReadOnlyBanner, StatusCard } from '../../components/igba';
 import { GroupActionSheet } from '../../components/GroupActions';
 import { fmt, noticeIcon, noticeText, useNotices } from '../../components/NotificationBell';
 import { GroupJoinRequestCard, useGroupJoinRequests } from '../../components/GroupJoinRequests';
+import { DashboardCarousel } from '../../components/DashboardCarousel';
 import { colors, fonts, TAP } from '../../theme';
+import AdminDashboard from '../../components/AdminDashboardOverview';
 
 
 
 const initials = (name?: string) => (name ?? '').split(' ').filter(Boolean).slice(0, 2).map((w) => w[0]?.toUpperCase()).join('');
+type QuickActionItem = { label: string; icon: ComponentProps<typeof Ionicons>['name']; onPress: () => void };
+
+function QuickAction({ label, icon, onPress }: QuickActionItem) {
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={label}
+      onPress={onPress}
+      style={{ width: '25%', alignItems: 'center', gap: 6, paddingHorizontal: 4, paddingVertical: 4 }}
+    >
+      <View style={{ width: 52, height: 52, borderRadius: 15, backgroundColor: colors.card, borderWidth: 1.5, borderColor: colors.cocoa, alignItems: 'center', justifyContent: 'center' }}>
+        <Ionicons name={icon} size={24} color={colors.primary} />
+      </View>
+      <Text style={{ color: colors.text, fontFamily: fonts.bodyBold, fontSize: 11, lineHeight: 14, textAlign: 'center' }} numberOfLines={2}>{label}</Text>
+    </Pressable>
+  );
+}
+
 const transactionTypes: Record<string, string> = {
   CONTRIBUTION: 'Contribution',
   RELEASE: 'Payout',
@@ -41,6 +61,11 @@ const transactionDate = (date: string) => format(new Date(date), 'd MMM yyyy');
 
 // Ilé: who you are, what needs you today, and your groups.
 export default function Home() {
+  const { user } = useAuth();
+  return user?.role === 'ADMIN' ? <AdminDashboard /> : <MemberHome />;
+}
+
+function MemberHome() {
   const { user, t } = useAuth();
   const router = useRouter();
   const [amountsVisible, setAmountsVisible] = useState(true);
@@ -60,9 +85,17 @@ export default function Home() {
     ? t('speakDue', { amount: money(firstDue.amount!, firstDue.currency), date: fmt(firstDue.dueAt), pool: firstDue.poolTitle })
     : t('speakNoDue');
   const isCollector = user?.role === 'COLLECTOR' || user?.role === 'ADMIN';
-  const isFacilitator = isCollector || user?.role === 'FACILITATOR';
+  const isFacilitator = isCollector || user?.role === 'FACILITATOR' || !!groups.data?.some((group) => group.adminId === user?.id);
   const isBoard = user?.role === 'BOARD_MEMBER' || user?.role === 'ADMIN';
   const needSign = consents.data?.[0];
+  const quickActions: QuickActionItem[] = [];
+  if (isCollector) quickActions.push({ label: t('collectorTools'), icon: 'build-outline', onPress: () => router.push('/collector') });
+  if (isFacilitator) quickActions.push({ label: t('ib_facilitator'), icon: 'people-outline', onPress: () => router.push('/facilitator') });
+  if (isBoard) quickActions.push({ label: t('ib_trustBoard'), icon: 'shield-checkmark-outline', onPress: () => router.push('/trust') });
+  quickActions.push({ label: t('ib_myApprenticeship'), icon: 'school-outline', onPress: () => router.push('/igba') });
+  quickActions.push({ label: t('ib_feePreview'), icon: 'cash-outline', onPress: () => router.push('/fees') });
+  if (user?.role === 'TRANSPORTER') quickActions.push({ label: 'Delivery centre', icon: 'car-outline', onPress: () => router.push('/jobs') });
+  quickActions.push({ label: t('disputes'), icon: 'alert-circle-outline', onPress: () => router.push('/disputes') });
 
   return (
     <Screen>
@@ -151,12 +184,10 @@ export default function Home() {
 
       <ReadOnlyBanner />
       {needSign && <StatusCard tone="yellow" title={t('ib_pleaseSign')} body={t(`ib_consent_${needSign.type}`)} speakText={t('ib_pleaseSign')} onPress={() => router.push({ pathname: '/consent/[type]', params: { type: needSign.type, ...(needSign.groupId ? { groupId: needSign.groupId } : {}) } })} />}
-      {isCollector && <Button title={t('collectorTools')} icon="build-outline" variant="accent" onPress={() => router.push('/collector')} />}
-      {isFacilitator && <Button title={t('ib_facilitator')} icon="people-outline" variant="outline" onPress={() => router.push('/facilitator')} />}
-      {isBoard && <Button title={t('ib_trustBoard')} icon="shield-checkmark-outline" variant="accent" onPress={() => router.push('/trust')} />}
-      <Button title={t('ib_myApprenticeship')} icon="school-outline" variant="outline" onPress={() => router.push('/igba')} />
-      <Button title={t('ib_feePreview')} icon="cash-outline" variant="outline" onPress={() => router.push('/fees')} />
-      {user?.role === 'TRANSPORTER' && <Button title="My delivery jobs" icon="car-outline" variant="accent" onPress={() => router.push('/jobs')} />}
+      <SectionTitle>Quick actions</SectionTitle>
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', marginHorizontal: -4 }}>
+        {quickActions.map((action) => <QuickAction key={action.label} {...action} />)}
+      </View>
 
       <SectionTitle right={<Ionicons name="people-outline" size={22} color={colors.primary} />}>{t('myGroups')}</SectionTitle>
       {groups.data?.length ? groups.data.map((g) => (
@@ -165,7 +196,8 @@ export default function Home() {
         </Pressable>
       )) : <Text style={s.muted}>{t('askCollector')}</Text>}
 
-      <Button title={t('disputes')} icon="alert-circle-outline" variant="outline" onPress={() => router.push('/disputes')} />
+      <DashboardCarousel />
+
       <GroupActionSheet group={actionGroup} onClose={() => setActionGroup(null)} />
 
     </Screen>

@@ -6,21 +6,21 @@ import { secureStorage } from '../storage/secureStorage';
 export const TOKEN_KEY = 'ajo_token';
 export const USER_KEY = 'ajo_user';
 
-/** Explicit env/config wins; use the Expo LAN host only during development. */
+/** Explicit URLs take precedence; configured Expo API URLs apply in every environment. */
 function resolveBaseUrl(): string {
   const configuredUrl = process.env.EXPO_PUBLIC_API_URL;
   if (configuredUrl) return configuredUrl.replace(/\/+$/, '');
   const appConfigUrl = Constants.expoConfig?.extra?.apiUrl;
+  if (appConfigUrl) return appConfigUrl.replace(/\/+$/, '');
 
   if (Platform.OS === 'web' && typeof window !== 'undefined') {
     if (__DEV__) return `${window.location.protocol}//${window.location.hostname}:4000/api`;
-    return (appConfigUrl ?? `${window.location.origin}/api`).replace(/\/+$/, '');
+    return `${window.location.origin}/api`;
   }
   if (__DEV__) {
     const host = Constants.expoConfig?.hostUri?.split(':')[0] ?? 'localhost';
     return `http://${host}:4000/api`;
   }
-  if (appConfigUrl) return appConfigUrl.replace(/\/+$/, '');
   throw new Error('Production API URL is not configured. Set EXPO_PUBLIC_API_URL or expo.extra.apiUrl.');
 }
 

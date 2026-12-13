@@ -132,6 +132,17 @@ enum AccountType {
   ASSISTED
 }
 
+enum CollectorIdentityReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum CollectorIdentityKind {
+  BVN
+  NIN
+}
+
 enum PollStatus {
   OPEN
   CLOSED
@@ -198,6 +209,10 @@ model User {
   locationLat       Float?
   locationLng       Float?
   locationLabel     String?
+  transporterAvailable Boolean @default(false)
+  transporterLat    Float?
+  transporterLng    Float?
+  transporterLocationUpdatedAt DateTime?
   isVerified        Boolean      @default(false)
   // Set by a platform admin: lets a COLLECTOR create groups and shows the "verified collector" badge.
   collectorApproved Boolean      @default(false)
@@ -696,6 +711,8 @@ model FoodPool {
   winningProductId   String?        @db.ObjectId
   driverId           String?        @db.ObjectId
   communityHubAddr   String?
+  communityHubLat    Float?
+  communityHubLng    Float?
   status             FoodPoolStatus @default(COLLECTING)
   liveWindowEnd      DateTime
   // Price lock + order sizing, fixed at lock time
@@ -1079,7 +1096,7 @@ model CommissionAccrual {
 }
 
 // ── COLLECTOR VERIFICATION & CUSTODY TIER ─────
-// No raw BVN/NIN is stored, only the provider's reference and the outcome. No biometric data of any kind.
+// No raw BVN/NIN or identity documents are stored. No biometric data of any kind.
 
 model CollectorKyc {
   id                  String    @id @default(auto()) @map("_id") @db.ObjectId
@@ -1090,8 +1107,15 @@ model CollectorKyc {
   pendingTier         Int?
   bvnVerified         Boolean   @default(false)
   ninVerified         Boolean   @default(false)
+  bvnNameMatch        Boolean   @default(false)
+  ninNameMatch        Boolean   @default(false)
   nameMatch           Boolean   @default(false)
   providerRef         String?
+  identityReviewStatus CollectorIdentityReviewStatus?
+  identityReviewKind   CollectorIdentityKind?
+  identityReviewNote   String?
+  identityRequestedAt  DateTime?
+  identityReviewedAt   DateTime?
   addressAttested     Boolean   @default(false)
   entityCertVerified  Boolean   @default(false)
   licenseDocsVerified Boolean   @default(false)

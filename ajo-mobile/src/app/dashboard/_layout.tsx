@@ -5,13 +5,30 @@ import { useAuth } from '../../auth/AuthContext';
 import { NotificationBell } from '../../components/NotificationBell';
 import { colors, fonts } from '../../theme';
 
-// Four tabs, labelled only in the language the user picked.
-const TABS = [
-  { name: 'index', key: 'tabHome', icon: 'home' },
-  { name: 'ajo', key: 'tabMoney', icon: 'wallet' },
-  { name: 'food', key: 'tabFood', icon: 'basket' },
-  { name: 'events', key: 'tabEvents', icon: 'gift' },
-] as const;
+type TabItem = {
+  name: 'index' | 'ajo' | 'food' | 'events' | 'trust' | 'users';
+  title?: string;
+  key?: string;
+  hidden?: boolean;
+  activeIcon: React.ComponentProps<typeof Ionicons>['name'];
+  inactiveIcon: React.ComponentProps<typeof Ionicons>['name'];
+};
+
+const MEMBER_TABS: TabItem[] = [
+  { name: 'index', key: 'tabHome', activeIcon: 'home', inactiveIcon: 'home-outline' },
+  { name: 'ajo', key: 'tabMoney', activeIcon: 'wallet', inactiveIcon: 'wallet-outline' },
+  { name: 'food', key: 'tabFood', activeIcon: 'basket', inactiveIcon: 'basket-outline' },
+  { name: 'events', key: 'tabEvents', activeIcon: 'gift', inactiveIcon: 'gift-outline' },
+  { name: 'trust', hidden: true, activeIcon: 'shield-checkmark', inactiveIcon: 'shield-checkmark-outline' },
+  { name: 'users', hidden: true, activeIcon: 'people', inactiveIcon: 'people-outline' },
+];
+
+const ADMIN_TABS: TabItem[] = [
+  { name: 'index', title: 'Overview', activeIcon: 'grid', inactiveIcon: 'grid-outline' },
+  { name: 'trust', title: 'Trust Board', activeIcon: 'shield-checkmark', inactiveIcon: 'shield-checkmark-outline' },
+  { name: 'users', title: 'Users', activeIcon: 'people', inactiveIcon: 'people-outline' },
+  { name: 'events', title: 'Events/help', activeIcon: 'calendar', inactiveIcon: 'calendar-outline' },
+];
 
 // Full app name in the header: "CO-OPERATIVE COMMUNITY" over "CC-ÀJỌ".
 function BrandTitle() {
@@ -24,7 +41,8 @@ function BrandTitle() {
 }
 
 export default function DashboardTabs() {
-  const { t: tr } = useAuth();
+  const { t: tr, user } = useAuth();
+  const tabs = user?.role === 'ADMIN' ? ADMIN_TABS : MEMBER_TABS;
   return (
     <Tabs
       screenOptions={{
@@ -37,23 +55,26 @@ export default function DashboardTabs() {
         tabBarInactiveTintColor: colors.cocoa,
       }}
     >
-      {TABS.map((t) => (
+      {tabs.map((tab) => {
+        const title = tab.hidden ? '' : tab.title ?? (tab.key ? tr(tab.key) : '');
+        return (
         <Tabs.Screen
-          key={t.name}
-          name={t.name}
+          key={tab.name}
+          name={tab.name}
           options={{
-            title: t.name === 'index' ? 'CC-ÀJỌ' : tr(t.key),
-            ...(t.name === 'index' ? { headerTitle: () => <BrandTitle /> } : {}),
-            // Filled burgundy icon on the open tab, outline in cocoa on the others.
-            tabBarIcon: ({ focused }) => <Ionicons name={focused ? t.icon : (`${t.icon}-outline` as typeof t.icon)} size={26} color={focused ? colors.zobo : colors.cocoa} />,
+            ...(tab.hidden ? { href: null } : {}),
+            title: tab.name === 'index' && !tab.title ? 'CC-ÀJỌ' : title,
+            ...(tab.name === 'index' ? { headerTitle: () => <BrandTitle /> } : {}),
+            tabBarIcon: ({ focused }) => <Ionicons name={focused ? tab.activeIcon : tab.inactiveIcon} size={26} color={focused ? colors.zobo : colors.cocoa} />,
             tabBarLabel: ({ color }) => (
               <View style={{ alignItems: 'center' }}>
-                <Text style={{ color, fontFamily: fonts.bodyBold, fontSize: 13 }}>{tr(t.key)}</Text>
+                <Text style={{ color, fontFamily: fonts.bodyBold, fontSize: 13 }}>{title}</Text>
               </View>
             ),
           }}
         />
-      ))}
+        );
+      })}
     </Tabs>
   );
 }

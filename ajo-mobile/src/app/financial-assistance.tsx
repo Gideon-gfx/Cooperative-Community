@@ -1,12 +1,15 @@
 import { useState } from 'react';
-import { Linking, Text, View } from 'react-native';
+import { Linking, Platform, Text, View } from 'react-native';
+import { useHeaderHeight } from '@react-navigation/elements';
+import { Ionicons } from '@expo/vector-icons';
+import { LinearGradient } from 'expo-linear-gradient';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useAuth } from '../auth/AuthContext';
 import { Alert } from '../components/feedback';
 import { Button, Card, Loading, Screen, Sheet, StatusBadge, s } from '../components/ui';
 import { Field, SectionTitle } from '../components/widgets';
 import { api, errMsg, money } from '../api/client';
-import { colors } from '../theme';
+import { colors, gradients } from '../theme';
 
 interface AssistantProfile {
   id: string;
@@ -39,10 +42,11 @@ interface AssistanceRequest {
 
 export default function FinancialAssistance() {
   const { user } = useAuth();
+  const headerHeight = useHeaderHeight();
   const qc = useQueryClient();
-  const [services, setServices] = useState('');
-  const [fee, setFee] = useState('');
-  const [feeDetails, setFeeDetails] = useState('');
+  const [services, setServices] = useState<string | null>(null);
+  const [fee, setFee] = useState<string | null>(null);
+  const [feeDetails, setFeeDetails] = useState<string | null>(null);
   const [rate, setRate] = useState<string | undefined>();
   const [rateDetails, setRateDetails] = useState<string | undefined>();
   const [assistant, setAssistant] = useState<DirectoryAssistant | null>(null);
@@ -58,6 +62,15 @@ export default function FinancialAssistance() {
     enabled: user?.role === 'ADMIN',
     queryFn: async () => (await api.get<{ applications: AssistantProfile[] }>('/financial-assistance/admin/applications')).data.applications,
   });
+  const profile = me.data;
+  const applicationServices = services ?? (profile?.status === 'REJECTED' ? profile.services : '');
+  const applicationFee = fee ?? (profile?.status === 'REJECTED' ? String(profile.feeNaira) : '');
+  const applicationFeeDetails = feeDetails ?? (profile?.status === 'REJECTED' ? profile.feeDetails ?? '' : '');
+  const canSubmitApplication = applicationServices.trim().length >= 20
+    && applicationFee !== ''
+    && Number.isFinite(Number(applicationFee))
+    && Number(applicationFee) >= 0
+    && Number(applicationFee) <= 1_000_000;
 
   const refresh = async () => {
     await Promise.all([
@@ -70,7 +83,11 @@ export default function FinancialAssistance() {
     try { await fn(); await refresh(); } catch (error) { Alert.alert('Could not complete request', errMsg(error)); } finally { setBusy(false); }
   };
   const apply = () => run(async () => {
-    await api.post('/financial-assistance/application', { services: services.trim(), feeNaira: Number(fee), feeDetails: feeDetails.trim() || undefined });
+    await api.post('/financial-assistance/application', {
+      services: applicationServices.trim(),
+      feeNaira: Number(applicationFee),
+      feeDetails: applicationFeeDetails.trim() || undefined,
+    });
     Alert.alert('Application submitted', 'An administrator will review your financial assistant application.');
   });
   const saveRates = () => run(async () => {
@@ -118,24 +135,51 @@ export default function FinancialAssistance() {
       </Screen>
     );
   }
-  const profile = me.data;
   const incoming = requests.data?.filter((request) => request.requesterId !== user?.id) ?? [];
   const outgoing = requests.data?.filter((request) => request.requesterId === user?.id) ?? [];
   const myDirectoryEntry = directory.data?.find((item) => item.userId === user?.id);
 
   return (
-    <Screen keyboardAvoiding>
-      <Text style={s.body}>Financial assistants help people use ÀJỌ and complete cooperative tasks. Apply to offer a service, or contact an approved assistant below.</Text>
-      <Card style={{ backgroundColor: colors.accentLight, borderColor: colors.accent }}>
-        <Text style={s.h3}>About fees and approval</Text>
-        <Text style={s.muted}>Your stated fee is shown before someone requests help. Discuss and settle fees directly; ÀJỌ does not collect or guarantee these service fees. Only approved assistants appear in the directory.</Text>
+    <Screen keyboardAvoiding keyboardBehavior={Platform.OS === 'ios' ? 'padding' : 'height'} keyboardVerticalOffset={headerHeight}>
+      <LinearGradient colors={[...gradients.zobo]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={{ borderRadius: 22, padding: 20, gap: 12 }}>
+        <View style={{ width: 52, height: 52, borderRadius: 18, backgroundColor: 'rgba(255,255,255,0.16)', alignItems: 'center', justifyContent: 'center' }}>
+          <Ionicons name="people-circle-outline" size={32} color={colors.cream} />
+        </View>
+        <View style={{ gap: 5 }}>
+          <Text style={{ color: colors.cream, fontSize: 24, fontWeight: '800' }}>Financial assistance</Text>
+          <Text style={{ color: '#FCE7D8', fontSize: 15, lineHeight: 22 }}>Get practical help with ÀJỌ, or share your skills with the community.</Text>
+        </View>
+        <View style={{ flexDirection: 'row', gap: 8, marginTop: 2 }}>
+          <View style={{ flex: 1, borderRadius: 14, padding: 12, backgroundColor: 'rgba(255,255,255,0.12)' }}>
+            <Text style={{ color: colors.cream, fontSize: 21, fontWeight: '800' }}>{directory.data?.length ?? 0}</Text>
+            <Text style={{ color: '#FCE7D8', fontSize: 13 }}>Approved assistants</Text>
+          </View>
+          <View style={{ flex: 1, borderRadius: 14, padding: 12, backgroundColor: 'rgba(255,255,255,0.12)' }}>
+            <Text style={{ color: colors.cream, fontSize: 21, fontWeight: '800' }}>{outgoing.filter((request) => request.status === 'REQUESTED').length}</Text>
+            <Text style={{ color: '#FCE7D8', fontSize: 13 }}>Requests awaiting reply</Text>
+          </View>
+        </View>
+      </LinearGradient>
+
+      <Card style={{ flexDirection: 'row', gap: 12, backgroundColor: colors.accentLight, borderColor: colors.accent }}>
+        <Ionicons name="information-circle-outline" size={24} color={colors.clay} />
+        <View style={{ flex: 1, gap: 4 }}>
+          <Text style={s.h3}>Clear fees, direct arrangement</Text>
+          <Text style={s.muted}>Assistants set their own fee. Discuss and pay them directly; ÀJỌ does not collect or guarantee service fees. Only approved assistants are listed.</Text>
+        </View>
       </Card>
 
       {profile?.status === 'PENDING' && (
-        <Card>
-          <View style={s.row}><Text style={s.h3}>Application under review</Text><StatusBadge status="PENDING" /></View>
+        <Card style={{ borderColor: colors.accent }}>
+          <View style={s.row}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name="time-outline" size={22} color={colors.clay} />
+              <Text style={s.h3}>Application under review</Text>
+            </View>
+            <StatusBadge status="PENDING" />
+          </View>
           <Text style={s.body}>{profile.services}</Text>
-          <Text style={s.muted}>Proposed fee: {money(profile.feeNaira)}</Text>
+          <Text style={s.muted}>Proposed fee · {money(profile.feeNaira)} per session</Text>
         </Card>
       )}
       {profile?.status === 'REJECTED' && (
@@ -147,22 +191,45 @@ export default function FinancialAssistance() {
 
       {profile?.status === 'APPROVED' && (
         <Card style={{ gap: 10 }}>
-          <View style={s.row}><Text style={s.h3}>Your approved profile</Text><StatusBadge status="APPROVED" /></View>
+          <View style={s.row}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <Ionicons name="checkmark-circle-outline" size={22} color={colors.green} />
+              <Text style={s.h3}>Your assistant profile</Text>
+            </View>
+            <StatusBadge status="APPROVED" />
+          </View>
           <Text style={s.body}>{profile.services}</Text>
-          <Field label="New fee (NGN)" value={rate ?? String(profile.feeNaira)} onChangeText={setRate} keyboardType="decimal-pad" />
+          <Field label="Session fee (NGN)" value={rate ?? String(profile.feeNaira)} onChangeText={setRate} keyboardType="decimal-pad" />
           <Field label="Fee details (optional)" value={rateDetails ?? profile.feeDetails ?? ''} onChangeText={setRateDetails} maxLength={500} multiline />
-          <Button title="Update my rates" variant="accent" onPress={saveRates} loading={busy} disabled={rate !== undefined && (!Number.isFinite(Number(rate)) || Number(rate) < 0 || Number(rate) > 1_000_000)} />
+          <Button title="Save fee details" icon="save-outline" variant="accent" onPress={saveRates} loading={busy} disabled={rate !== undefined && (!Number.isFinite(Number(rate)) || Number(rate) < 0 || Number(rate) > 1_000_000)} />
         </Card>
       )}
 
       {(!profile || profile.status === 'REJECTED') && (
-        <Card style={{ gap: 10 }}>
-          <SectionTitle>Become a financial assistant</SectionTitle>
-          <Text style={s.muted}>Tell people what kind of help you can provide and the fee you charge for one assistance session.</Text>
-          <Field label="Services you can help with" value={services || (profile?.status === 'REJECTED' ? profile.services : '')} onChangeText={setServices} placeholder="Describe the ÀJỌ or cooperative tasks you can help people complete" multiline maxLength={2000} />
-          <Field label="Fee per assistance session (NGN)" value={fee || (profile?.status === 'REJECTED' ? String(profile.feeNaira) : '')} onChangeText={setFee} keyboardType="decimal-pad" />
-          <Field label="Fee details (optional)" value={feeDetails || (profile?.status === 'REJECTED' ? profile.feeDetails ?? '' : '')} onChangeText={setFeeDetails} maxLength={500} multiline />
-          <Button title="Submit for approval" variant="accent" onPress={apply} loading={busy} disabled={services.trim().length < 20 || fee === '' || !Number.isFinite(Number(fee)) || Number(fee) < 0 || Number(fee) > 1_000_000} />
+        <Card style={{ gap: 12 }}>
+          <View style={{ gap: 5 }}>
+            <SectionTitle>{profile?.status === 'REJECTED' ? 'Update your application' : 'Offer your skills'}</SectionTitle>
+            <Text style={s.muted}>Create a clear profile so people know what you can help with and what you charge.</Text>
+          </View>
+          <Field
+            label="What can you help with?"
+            value={applicationServices}
+            onChangeText={setServices}
+            placeholder="For example: using ÀJỌ, setting up a group, or recording contributions"
+            multiline
+            maxLength={2000}
+          />
+          <Field label="Fee per session (NGN)" value={applicationFee} onChangeText={setFee} placeholder="0" keyboardType="decimal-pad" />
+          <Field
+            label="Explain your fee (optional)"
+            value={applicationFeeDetails}
+            onChangeText={setFeeDetails}
+            placeholder="What is included in one session?"
+            maxLength={500}
+            multiline
+          />
+          <Text style={s.muted}>Applications are reviewed before your profile appears in the directory.</Text>
+          <Button title="Submit for approval" icon="paper-plane-outline" variant="accent" onPress={apply} loading={busy} disabled={!canSubmitApplication} />
         </Card>
       )}
 
@@ -186,17 +253,34 @@ export default function FinancialAssistance() {
         </>
       )}
 
-      <SectionTitle>Approved assistants</SectionTitle>
+      <SectionTitle>Find an assistant</SectionTitle>
+      <Text style={s.muted}>Review their services and fee, then send a private request.</Text>
       {directory.data?.filter((item) => item.userId !== user?.id).map((item) => (
-        <Card key={item.id} style={{ gap: 8 }}>
-          <Text style={s.h3}>{item.fullName}</Text>
+        <Card key={item.id} style={{ gap: 10 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <View style={{ width: 42, height: 42, borderRadius: 15, backgroundColor: colors.primaryLight, alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="person-outline" size={22} color={colors.clay} />
+            </View>
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={s.h3}>{item.fullName}</Text>
+              <Text style={{ ...s.muted, color: colors.green, fontWeight: '700' }}>Approved assistant</Text>
+            </View>
+          </View>
           <Text style={s.body}>{item.services}</Text>
-          <Text style={{ ...s.body, fontWeight: '700' }}>Fee: {money(item.feeNaira)} per session</Text>
-          {item.feeDetails ? <Text style={s.muted}>{item.feeDetails}</Text> : null}
-          <Button title="Request assistance" variant="outline" onPress={() => setAssistant(item)} />
+          <View style={{ backgroundColor: colors.accentLight, borderRadius: 12, padding: 10 }}>
+            <Text style={{ ...s.body, fontWeight: '700' }}>{money(item.feeNaira)} <Text style={s.muted}>per session</Text></Text>
+            {item.feeDetails ? <Text style={s.muted}>{item.feeDetails}</Text> : null}
+          </View>
+          <Button title="Ask for assistance" icon="chatbubble-ellipses-outline" variant="outline" onPress={() => setAssistant(item)} />
         </Card>
       ))}
-      {directory.data?.filter((item) => item.userId !== user?.id).length === 0 && <Text style={s.muted}>No approved assistants are listed yet.</Text>}
+      {directory.data?.filter((item) => item.userId !== user?.id).length === 0 && (
+        <Card style={{ alignItems: 'center', paddingVertical: 24 }}>
+          <Ionicons name="search-outline" size={30} color={colors.muted} />
+          <Text style={s.h3}>No assistants listed yet</Text>
+          <Text style={[s.muted, { textAlign: 'center' }]}>Approved assistant profiles will appear here when available.</Text>
+        </Card>
+      )}
 
       {profile?.status === 'APPROVED' && (
         <>

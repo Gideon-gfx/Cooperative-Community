@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
 import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import * as Location from 'expo-location';
 import { Alert } from '../components/feedback';
 import { useRouter } from 'expo-router';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
-import { Button, Card, Screen, StatusBadge, s } from '../components/ui';
+import { Button, Card, Screen, Sheet, StatusBadge, s } from '../components/ui';
 import { Chips, Field, SectionTitle, TrustBadge, type Trust } from '../components/widgets';
 import { GroupActionSheet } from '../components/GroupActions';
 import DateRangePicker from '../components/DateRangePicker';
@@ -14,6 +16,10 @@ import { colors, fonts, gradients } from '../theme';
 
 interface GroupRow { id: string; name: string; adminId: string; currency: string }
 interface Member { id: string; fullName: string; memberStatus: string; accountType: string; trust: Trust }
+interface AjoPoolRow {
+  id: string; title: string; groupName: string; currency: string; status: string; amountPerMember: number;
+  cycleFrequency: string; endDate: string | null; isCollector: boolean;
+}
 
 const dateKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 const utcDateFromKey = (value: string) => {
@@ -260,10 +266,28 @@ function CreateFoodPool({ groups, onDone }: { groups: GroupRow[]; onDone: () => 
   const [amount, setAmount] = useState('');
   const [target, setTarget] = useState('10');
   const [hub, setHub] = useState('');
+  const [hubLocation, setHubLocation] = useState<{ latitude: number; longitude: number } | null>(null);
   const [hours, setHours] = useState('48');
   const [deposit, setDeposit] = useState('50');
   const [busy, setBusy] = useState(false);
+  const [locationBusy, setLocationBusy] = useState(false);
   const selectedGroup = groups.find((group) => group.id === groupId);
+  const captureHubLocation = async () => {
+    setLocationBusy(true);
+    try {
+      const permission = await Location.requestForegroundPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('Location needed', 'Allow location access to pin the food collection point accurately.');
+        return;
+      }
+      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      setHubLocation({ latitude: position.coords.latitude, longitude: position.coords.longitude });
+    } catch (error) {
+      Alert.alert('Could not get location', error instanceof Error ? error.message : 'Try again from the collection point.');
+    } finally {
+      setLocationBusy(false);
+    }
+  };
   if (!groups.length) return null;
   return (
     <View style={{ gap: 10 }}>
@@ -272,12 +296,22 @@ function CreateFoodPool({ groups, onDone }: { groups: GroupRow[]; onDone: () => 
       <CurrencyAmountField label="Price of one share" currency={selectedGroup?.currency ?? 'NGN'} value={amount} onChangeText={setAmount} />
       <Field label="Members needed" value={target} onChangeText={setTarget} keyboardType="numeric" />
       <Field label="Collection point (address)" value={hub} onChangeText={setHub} />
+      <Text style={s.muted}>Stand at the collection point and pin its GPS location so transporters can navigate accurately.</Text>
+      <Button title={hubLocation ? `📍 ${hubLocation.latitude.toFixed(5)}, ${hubLocation.longitude.toFixed(5)}` : '📍 Capture GPS at collection point'} variant="outline" loading={locationBusy} onPress={captureHubLocation} />
       <Field label="Open for how many hours?" value={hours} onChangeText={setHours} keyboardType="numeric" />
       <Field label="Deposit to supplier before delivery (%)" value={deposit} onChangeText={setDeposit} keyboardType="numeric" />
-      <Button title="Open food pool" loading={busy} disabled={!(Number(amount) > 0) || hub.trim().length < 3} onPress={async () => {
+      <Button title="Open food pool" loading={busy} disabled={!(Number(amount) > 0) || hub.trim().length < 3 || !hubLocation} onPress={async () => {
+        if (!hubLocation) {
+          Alert.alert('Location needed', 'Capture the collection point GPS location before opening this pool.');
+          return;
+        }
         setBusy(true);
         try {
-          const { data } = await api.post('/ccgb/pools/create', { groupId, contributionAmt: Number(amount), targetMembers: Number(target), communityHubAddr: hub.trim(), liveWindowHours: Number(hours), supplierDepositPct: Number(deposit) });
+          const { data } = await api.post('/ccgb/pools/create', {
+            groupId, contributionAmt: Number(amount), targetMembers: Number(target), communityHubAddr: hub.trim(),
+            communityHubLat: hubLocation.latitude, communityHubLng: hubLocation.longitude,
+            liveWindowHours: Number(hours), supplierDepositPct: Number(deposit),
+          });
           qc.invalidateQueries();
           onDone();
           router.push(`/food/${data.pool.id}`);
@@ -298,13 +332,38 @@ const TILES = [
 export default function CollectorHub() {
   const { user } = useAuth();
   const router = useRouter();
+  const qc = useQueryClient();
   const [open, setOpen] = useState<'group' | 'ajo' | 'food' | null>(null);
   const [actionGroup, setActionGroup] = useState<GroupRow | null>(null);
+  const [actionPool, setActionPool] = useState<AjoPoolRow | null>(null);
+  const [confirmPoolDelete, setConfirmPoolDelete] = useState(false);
+  const [deletePoolBusy, setDeletePoolBusy] = useState(false);
   const groups = useQuery({ queryKey: ['my-groups'], queryFn: async () => (await api.get<{ groups: GroupRow[] }>('/groups/mine')).data.groups });
+  const ajo = useQuery({ queryKey: ['my-ajo'], queryFn: async () => (await api.get<{ pools: AjoPoolRow[] }>('/ajo/my-pools')).data });
   const mine = (groups.data ?? []).filter((g) => g.adminId === user?.id);
+  const myPools = (ajo.data?.pools ?? []).filter((p) => p.isCollector || user?.role === 'ADMIN');
   const waiting = !user?.collectorApproved && user?.role === 'COLLECTOR';
 
   const activeTile = TILES.find((t) => t.key === open);
+  const closePoolActions = () => {
+    setConfirmPoolDelete(false);
+    setActionPool(null);
+  };
+  const deletePool = async () => {
+    if (!actionPool) return;
+    setDeletePoolBusy(true);
+    try {
+      await api.delete(`/ajo/pools/${actionPool.id}`);
+      await qc.invalidateQueries({ queryKey: ['my-ajo'] });
+      const deletedTitle = actionPool.title;
+      closePoolActions();
+      Alert.alert('Pool deleted', `"${deletedTitle}" has been removed.`);
+    } catch (error) {
+      Alert.alert('Could not delete pool', errMsg(error));
+    } finally {
+      setDeletePoolBusy(false);
+    }
+  };
 
   return (
     <Screen loaderButtons>
@@ -440,6 +499,65 @@ export default function CollectorHub() {
           </View>
         </View>
       </Modal>
+
+      <SectionTitle>My Àjọ pools</SectionTitle>
+      {ajo.isLoading && <Card><Text style={s.muted}>Loading your pools…</Text></Card>}
+      {ajo.isError && <Card><Text style={{ color: colors.warning }}>Could not load your pools: {errMsg(ajo.error)}</Text></Card>}
+      {!ajo.isLoading && !ajo.isError && myPools.length === 0 && (
+        <Card><Text style={s.muted}>You have not created an Àjọ pool yet. Tap &quot;Start an Àjọ pool&quot; above to create one.</Text></Card>
+      )}
+      {myPools.map((pool) => (
+        <Pressable
+          key={pool.id}
+          delayLongPress={450}
+          onPress={() => router.push(`/ajo/${pool.id}`)}
+          onLongPress={() => setActionPool(pool)}
+          accessibilityHint="Long press for pool actions"
+        >
+          <Card style={{ gap: 12 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <View style={{ width: 48, height: 48, borderRadius: 24, backgroundColor: colors.orange, borderWidth: 2, borderColor: colors.cocoa, alignItems: 'center', justifyContent: 'center' }}>
+                <Text style={{ fontFamily: fonts.display, fontSize: 16, color: colors.cocoa }}>{initials(pool.title)}</Text>
+              </View>
+              <Text style={[s.h3, { flex: 1 }]} numberOfLines={2}>{pool.title}</Text>
+              <StatusBadge status={pool.status} />
+            </View>
+            <Text style={s.muted}>{pool.groupName} · {pool.cycleFrequency.toLowerCase()}</Text>
+            <Text style={{ fontFamily: fonts.mono, fontSize: 20, color: colors.cocoa }}>
+              {formatAmount(String(pool.amountPerMember))} · {pool.currency}
+            </Text>
+            {pool.endDate && (
+              <Text style={s.body}>
+                Collection deadline: <Text style={{ fontFamily: fonts.bodyBold }}>{new Date(pool.endDate).toLocaleDateString('en-NG', { day: 'numeric', month: 'short', year: 'numeric' })}</Text>
+              </Text>
+            )}
+          </Card>
+        </Pressable>
+      ))}
+      <Sheet title={actionPool ? actionPool.title : 'Pool actions'} visible={!!actionPool && !confirmPoolDelete} onClose={closePoolActions}>
+        <Pressable
+          onPress={() => setConfirmPoolDelete(true)}
+          accessibilityRole="button"
+          style={({ pressed }) => ({
+            minHeight: 48, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 12,
+            borderRadius: 12, backgroundColor: pressed ? colors.primaryLight : colors.card,
+          })}
+        >
+          <Ionicons name="trash-outline" size={22} color={colors.warning} />
+          <Text style={[s.body, { color: colors.warning }]}>Delete pool</Text>
+        </Pressable>
+      </Sheet>
+      <Sheet title="Delete this pool?" visible={!!actionPool && confirmPoolDelete} onClose={closePoolActions}>
+        <View style={{ gap: 12 }}>
+          <Text style={s.body}>
+            This permanently deletes <Text style={{ fontFamily: fonts.bodyBold }}>{actionPool?.title}</Text>. You can only delete a pool before any member has attempted a payment.
+          </Text>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Button title="Cancel" variant="outline" style={{ flex: 1 }} onPress={closePoolActions} />
+            <Button title="Delete pool" variant="danger" loading={deletePoolBusy} style={{ flex: 1 }} onPress={deletePool} />
+          </View>
+        </View>
+      </Sheet>
 
       <SectionTitle>My groups</SectionTitle>
       {mine.length === 0 && <Card><Text style={s.muted}>You have not created a group yet. Tap &quot;Create a group&quot; above to start.</Text></Card>}

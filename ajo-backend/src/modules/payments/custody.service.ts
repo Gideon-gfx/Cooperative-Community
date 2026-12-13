@@ -7,40 +7,68 @@ import { koboToNaira } from '../../lib/kobo';
 import { enforceCustodyConsentAtCycleStart, hasSigned } from '../consent/consent.service';
 import { deriveTotals } from './funds-provider';
 
-// ── Verification ────────────────────────────────────────────────────────────
-// No biometric, face, selfie or liveness data, ever. Raw BVN/NIN numbers are used for one provider call and
-// then dropped: only the provider's reference and the outcome are kept.
+// ── Collector identity review ───────────────────────────────────────────────
+// Identity evidence is checked outside the app by an administrator. The app
+// stores only the requested ID type and review outcome, never the ID number or
+// identity documents.
 
-export interface KycResult { verified: boolean; nameMatch: boolean; providerRef: string }
-export interface KycProvider {
-  /** Looks up an ID with the provider and compares the name and phone on record. The id number is never returned or stored. */
-  verifyIdentity(input: { kind: 'BVN' | 'NIN'; idNumber: string; fullName: string; phoneNumber: string }): Promise<KycResult>;
+type IdentityKind = 'BVN' | 'NIN';
+type IdentityReviewStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+async function assertCustodianAccount(userId: string, role: string) {
+  if (['COLLECTOR', 'FACILITATOR', 'ADMIN'].includes(role)) return;
+  const groups = await prisma.communityGroup.findMany({ where: { adminId: userId }, select: { id: true }, take: 1 });
+  if (groups.length === 0) throw new HttpError(403, 'Only a group’s named custodian can request custody verification');
 }
 
-/** Sandbox stand-in. Accepts any 11-digit number, and fails the name match for numbers ending in 000 so both paths can be tested. */
-export class StubKycProvider implements KycProvider {
-  async verifyIdentity(i: { kind: 'BVN' | 'NIN'; idNumber: string }): Promise<KycResult> {
-    const ok = /^\d{11}$/.test(i.idNumber);
-    return { verified: ok, nameMatch: ok && !i.idNumber.endsWith('000'), providerRef: `stub-${i.kind.toLowerCase()}-${Date.now().toString(36)}` };
-  }
-}
-export const kycProvider: KycProvider = new StubKycProvider();
-
-export async function verifyCollectorIdentity(userId: string, kind: 'BVN' | 'NIN', idNumber: string) {
+export async function requestCollectorIdentityReview(userId: string, role: string, kind: IdentityKind) {
+  await assertCustodianAccount(userId, role);
   const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
-  if (!user.phoneNumber) throw new HttpError(400, 'Add a phone number before identity verification');
-  const r = await kycProvider.verifyIdentity({ kind, idNumber, fullName: user.fullName, phoneNumber: user.phoneNumber });
-  if (!r.verified) throw new HttpError(422, `That ${kind} could not be verified`);
-  const flags = kind === 'BVN' ? { bvnVerified: true } : { ninVerified: true };
+  if (!user.phoneNumber) throw new HttpError(400, 'Add a phone number before requesting identity review');
+
+  const existing = await prisma.collectorKyc.findUnique({ where: { userId } });
+  if (existing?.identityReviewStatus === 'PENDING') throw new HttpError(409, 'An identity review is already waiting for an administrator');
+  if ((kind === 'BVN' ? existing?.bvnVerified && existing?.bvnNameMatch : existing?.ninVerified && existing?.ninNameMatch)) {
+    throw new HttpError(409, `Your ${kind} has already been verified`);
+  }
+
+  const requestedAt = new Date();
   const kyc = await prisma.collectorKyc.upsert({
     where: { userId },
-    update: { ...flags, nameMatch: r.nameMatch, providerRef: r.providerRef, verifiedAt: new Date() },
-    create: { userId, ...flags, nameMatch: r.nameMatch, providerRef: r.providerRef, verifiedAt: new Date() },
+    update: { identityReviewStatus: 'PENDING', identityReviewKind: kind, identityReviewNote: null, identityRequestedAt: requestedAt, identityReviewedAt: null },
+    create: { userId, identityReviewStatus: 'PENDING', identityReviewKind: kind, identityRequestedAt: requestedAt },
   });
-  // The id number is deliberately NOT in the audit meta.
-  await audit(userId, 'KYC_CHECKED', 'CollectorKyc', kyc.id, { kind, nameMatch: r.nameMatch });
-  if (!r.nameMatch) throw new HttpError(422, `The name on that ${kind} does not match your account name`);
+  await audit(userId, 'CUSTODY_IDENTITY_REVIEW_REQUESTED', 'CollectorKyc', kyc.id, { kind });
   return kyc;
+}
+
+export async function reviewCollectorIdentity(adminId: string, userId: string, status: Exclude<IdentityReviewStatus, 'PENDING'>, note?: string) {
+  const kyc = await prisma.collectorKyc.findUnique({ where: { userId } });
+  if (!kyc || kyc.identityReviewStatus !== 'PENDING' || !['BVN', 'NIN'].includes(kyc.identityReviewKind ?? '')) {
+    throw new HttpError(409, 'There is no pending identity review for this custodian');
+  }
+
+  const reviewedAt = new Date();
+  const approvedFields = status === 'APPROVED'
+    ? {
+        ...(kyc.identityReviewKind === 'BVN'
+          ? { bvnVerified: true, bvnNameMatch: true, nameMatch: true }
+          : { ninVerified: true, ninNameMatch: true }),
+        verifiedAt: reviewedAt,
+      }
+    : {};
+  const result = await prisma.collectorKyc.updateMany({
+    where: { userId, identityReviewStatus: 'PENDING' },
+    data: {
+      ...approvedFields,
+      identityReviewStatus: status,
+      identityReviewNote: note?.trim() || null,
+      identityReviewedAt: reviewedAt,
+    },
+  });
+  if (result.count !== 1) throw new HttpError(409, 'This identity review has already been handled');
+  await audit(adminId, 'CUSTODY_IDENTITY_REVIEWED', 'CollectorKyc', kyc.id, { userId, kind: kyc.identityReviewKind, status });
+  return { userId, identityReviewStatus: status, identityReviewKind: kyc.identityReviewKind };
 }
 
 // ── Clean record, tiers, downgrade ──────────────────────────────────────────
@@ -77,8 +105,8 @@ export function eligibleTier(kyc: Kyc | null, cycles: number, clean: boolean): n
   let best = 0;
   for (const t of decisions.custodyTiers) {
     const ok =
-      kyc.bvnVerified && kyc.nameMatch &&
-      (!t.needsNin || kyc.ninVerified) && (!t.needsAddress || kyc.addressAttested) && (!t.needsBoardEndorsement || kyc.boardEndorsed) &&
+      kyc.bvnVerified && kyc.bvnNameMatch &&
+      (!t.needsNin || (kyc.ninVerified && kyc.ninNameMatch)) && (!t.needsAddress || kyc.addressAttested) && (!t.needsBoardEndorsement || kyc.boardEndorsed) &&
       (!t.needsEntityDocs || (kyc.entityCertVerified && kyc.licenseDocsVerified && !!kyc.entityAccountName)) &&
       cycles >= t.minCleanCycles && (t.tier === 1 || clean);
     if (ok) best = t.tier;
@@ -89,6 +117,11 @@ export function eligibleTier(kyc: Kyc | null, cycles: number, clean: boolean): n
 
 export async function requestTierUpgrade(userId: string, tier: number) {
   if (!tierConfig(tier)) throw new HttpError(400, 'Unknown tier');
+  const groups = await prisma.communityGroup.findMany({ where: { adminId: userId }, select: { id: true }, take: 1 });
+  if (groups.length === 0) {
+    const user = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    if (!['COLLECTOR', 'FACILITATOR', 'ADMIN'].includes(user.role)) throw new HttpError(403, 'Only a group’s named custodian can request a custody tier');
+  }
   const kyc = await prisma.collectorKyc.findUnique({ where: { userId } });
   if (!kyc || tier <= kyc.approvedTier) throw new HttpError(409, 'Choose a higher tier than your current one');
   return prisma.collectorKyc.update({ where: { userId }, data: { requestedTier: tier } });
@@ -157,7 +190,9 @@ export async function assertCustodyContribution(i: { group: { id: string; adminI
   if (group.registrationStatus === 'UNREGISTERED') throw new HttpError(409, 'Collector custody needs the group to be registered or in the process of registering');
   const kyc = await prisma.collectorKyc.findUnique({ where: { userId: group.adminId } });
   const tier = kyc ? tierConfig(kyc.approvedTier) : undefined;
-  if (!tier) throw new HttpError(409, 'This collector is not verified for custody. The group must use escrow.');
+  if (!tier || !kyc?.bvnVerified || !kyc.bvnNameMatch || (tier.needsNin && (!kyc.ninVerified || !kyc.ninNameMatch))) {
+    throw new HttpError(409, 'This collector is not verified for custody. The group must use escrow.');
+  }
 
   if ((await heldKobo(group.id)) + i.amountKobo > tier.maxPerGroupKobo) {
     throw new HttpError(409, `This would take the group above the ₦${koboToNaira(tier.maxPerGroupKobo)} custody limit for tier ${tier.tier}. Use escrow for amounts this size.`);
@@ -186,7 +221,7 @@ export async function requestFundsMode(actor: { id: string; role: string }, grou
     assertGateOpen('CONSENT_DOCS_APPROVED');
     if (group.registrationStatus === 'UNREGISTERED') throw new HttpError(409, 'Collector custody needs the group to be registered or in the process of registering');
     const kyc = await prisma.collectorKyc.findUnique({ where: { userId: group.adminId } });
-    if (!kyc || kyc.approvedTier < 1) throw new HttpError(409, 'The collector must pass verification before custody can be enabled');
+    if (!kyc || kyc.approvedTier < 1 || !kyc.bvnVerified || !kyc.bvnNameMatch) throw new HttpError(409, 'The collector must pass identity verification before custody can be enabled');
     // The collector signs the agreement (with the comprehension check) before custody can even be requested.
     if (!(await hasSigned(group.adminId, 'CUSTODY_COLLECTOR_AGREEMENT', group.id))) throw new HttpError(409, 'The collector must sign the custody agreement first');
   }

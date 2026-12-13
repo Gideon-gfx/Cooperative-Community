@@ -24,6 +24,7 @@ export async function applyAsMaster(user: Actor, tradeCategories: string[]) {
   if (!cats.length) throw new HttpError(400, 'Say which trade you teach');
   const existing = await prisma.tradeMasterProfile.findUnique({ where: { userId: user.id } });
   if (existing?.status === 'APPROVED') throw new HttpError(409, 'You are already an approved trade master');
+  if (existing?.status === 'PENDING') throw new HttpError(409, 'Your trade master application is already pending');
   const profile = await prisma.tradeMasterProfile.upsert({
     where: { userId: user.id },
     create: { userId: user.id, tradeCategories: cats, status: 'PENDING', decidedById: null, decidedAt: null, decisionNote: null },
@@ -31,6 +32,23 @@ export async function applyAsMaster(user: Actor, tradeCategories: string[]) {
   });
   await audit(user.id, 'MASTER_APPLIED', 'TradeMasterProfile', profile.id, { cats });
   return profile;
+}
+
+export async function myMasterApplication(userId: string) {
+  const profile = await prisma.tradeMasterProfile.findUnique({
+    where: { userId },
+    select: { status: true, tradeCategories: true, appliedAt: true, decisionNote: true },
+  });
+  return profile;
+}
+
+export async function cancelMasterApplication(user: Actor) {
+  const profile = await prisma.tradeMasterProfile.findUnique({ where: { userId: user.id } });
+  if (!profile || profile.status !== 'PENDING') throw new HttpError(409, 'There is no pending trade master application to cancel');
+  const cancelled = await prisma.tradeMasterProfile.deleteMany({ where: { userId: user.id, status: 'PENDING' } });
+  if (cancelled.count === 0) throw new HttpError(409, 'Your trade master application is no longer pending');
+  await audit(user.id, 'MASTER_APPLICATION_CANCELLED', 'TradeMasterProfile', profile.id);
+  return { cancelled: true };
 }
 
 /** An admin or a Trust Board member approves. They cannot approve themselves. */

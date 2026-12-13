@@ -13,6 +13,7 @@ import {
   bookSlot, confirmDelivery, createSlots, getVoteTallies, joinFoodPool, lockAndProcessPool, markCollected, ratePool, recordFoodPayment,
   recordRefund, updateProduct, verifyFoodPayment, voteFoodItem,
 } from './ccgb.service';
+import { acceptDeliveryJob, openDeliveryJobs, setTransportAvailability, transportAvailability, updateTransportLocation } from './ccgb.transport';
 
 export const ccgbRouter = Router();
 
@@ -35,6 +36,13 @@ ccgbRouter.post('/suppliers/register', async (req, res) => {
     .object({ businessName: z.string().min(2), supplierType: z.enum(['FACTORY', 'LARGE_WHOLESALER', 'FARMER']), rcNumber: z.string().optional(), locationLat: z.number().optional(), locationLng: z.number().optional() })
     .parse(req.body);
   res.status(201).json({ supplier: await prisma.ccgbSupplier.create({ data: { ...b, userId: req.user!.id } }) });
+});
+
+ccgbRouter.patch('/suppliers/me/location', async (req, res) => {
+  const b = z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }).parse(req.body);
+  const updated = await prisma.ccgbSupplier.updateMany({ where: { userId: req.user!.id }, data: { locationLat: b.latitude, locationLng: b.longitude } });
+  if (updated.count === 0) throw new HttpError(404, 'Register as a supplier before saving a pickup location');
+  res.json({ saved: true });
 });
 
 ccgbRouter.post('/suppliers/products', async (req, res) => {
@@ -67,17 +75,58 @@ ccgbRouter.get('/jobs', roleGuard(['TRANSPORTER']), async (req, res) => {
   res.json({
     jobs: pools.map((p) => ({
       poolId: p.id, status: p.status, groupName: p.group.name, currency: p.group.currency, hub: p.communityHubAddr,
+      hubLat: p.communityHubLat, hubLng: p.communityHubLng,
       pickup: p.winningProduct?.supplier.businessName, product: p.winningProduct?.name, orderUnits: p.orderUnits, orderKg: p.orderKg,
+      pickupLat: p.winningProduct?.supplier.locationLat, pickupLng: p.winningProduct?.supplier.locationLng,
       fee: p.transportFee, deliveredAt: p.deliveredAt, receivedKg: p.receivedKg,
     })),
   });
 });
 
+ccgbRouter.get('/transport/me', roleGuard(['TRANSPORTER']), async (req, res) => {
+  res.json(await transportAvailability(req.user!.id));
+});
+
+ccgbRouter.patch('/transport/availability', roleGuard(['TRANSPORTER']), async (req, res) => {
+  const b = z.object({
+    available: z.boolean(),
+    latitude: z.number().min(-90).max(90).optional(),
+    longitude: z.number().min(-180).max(180).optional(),
+  }).refine((value) => !value.available || (value.latitude !== undefined && value.longitude !== undefined), {
+    message: 'A GPS location is required to go online',
+  }).parse(req.body);
+  res.json(await setTransportAvailability(req.user!.id, b.available, b.latitude === undefined || b.longitude === undefined ? undefined : { latitude: b.latitude, longitude: b.longitude }));
+});
+
+ccgbRouter.patch('/transport/location', roleGuard(['TRANSPORTER']), async (req, res) => {
+  const b = z.object({ latitude: z.number().min(-90).max(90), longitude: z.number().min(-180).max(180) }).parse(req.body);
+  res.json(await updateTransportLocation(req.user!.id, b));
+});
+
+ccgbRouter.get('/jobs/open', roleGuard(['TRANSPORTER']), async (req, res) => {
+  res.json({ jobs: await openDeliveryJobs(req.user!.id) });
+});
+
+ccgbRouter.post('/jobs/:id/accept', roleGuard(['TRANSPORTER']), async (req, res) => {
+  res.json(await acceptDeliveryJob(req.user!.id, objectId.parse(String(req.params.id))));
+});
+
 // ── Admin ──
+ccgbRouter.get('/admin/suppliers/pending', roleGuard(['ADMIN']), async (_req, res) => {
+  const suppliers = await prisma.ccgbSupplier.findMany({
+    where: { isAdminApproved: false },
+    orderBy: { createdAt: 'asc' },
+    take: 100,
+    include: { user: { select: { fullName: true, email: true, phoneNumber: true } } },
+  });
+  res.json({ suppliers });
+});
+
 ccgbRouter.patch('/admin/suppliers/:id/approve', roleGuard(['ADMIN']), async (req, res) => {
+  const { approved } = z.object({ approved: z.boolean().optional() }).parse(req.body ?? {});
   const s = await prisma.ccgbSupplier.findUnique({ where: { id: String(req.params.id) } });
   if (!s) throw new HttpError(404, 'Supplier not found');
-  res.json({ supplier: await prisma.ccgbSupplier.update({ where: { id: s.id }, data: { isAdminApproved: !s.isAdminApproved } }) });
+  res.json({ supplier: await prisma.ccgbSupplier.update({ where: { id: s.id }, data: { isAdminApproved: approved ?? !s.isAdminApproved } }) });
 });
 
 ccgbRouter.patch('/admin/members/:id/verify-payment', roleGuard(['ADMIN', 'COLLECTOR']), async (req, res) => {
@@ -89,14 +138,24 @@ ccgbRouter.post('/pools/create', roleGuard(['COLLECTOR', 'ADMIN']), async (req, 
   const b = z
     .object({
       groupId: objectId, contributionAmt: z.number().positive(), targetMembers: z.number().int().min(2), communityHubAddr: z.string().min(3),
+      communityHubLat: z.number().min(-90).max(90).optional(), communityHubLng: z.number().min(-180).max(180).optional(),
       liveWindowHours: z.number().positive().max(24 * 30).default(48), supplierDepositPct: z.number().min(0).max(100).default(50),
+    }).refine((value) => (value.communityHubLat === undefined) === (value.communityHubLng === undefined), {
+      message: 'Provide both collection-point GPS coordinates',
     })
     .parse(req.body);
   const group = await assertGroupAdmin(b.groupId, req.user!.id);
   await assertCanStartCycle(req.user!); // new cycles only: running cycles and members are never blocked
+  const adminLocation = b.communityHubLat === undefined
+    ? await prisma.user.findUnique({ where: { id: req.user!.id }, select: { locationLat: true, locationLng: true } })
+    : null;
+  const hubLat = b.communityHubLat ?? adminLocation?.locationLat;
+  const hubLng = b.communityHubLng ?? adminLocation?.locationLng;
+  if (hubLat == null || hubLng == null) throw new HttpError(409, 'Set the collection point GPS location in Settings before opening a food pool');
   const pool = await prisma.foodPool.create({
     data: {
       groupId: b.groupId, contributionAmt: b.contributionAmt, targetMembers: b.targetMembers, communityHubAddr: b.communityHubAddr,
+      communityHubLat: hubLat, communityHubLng: hubLng,
       supplierDepositPct: b.supplierDepositPct, liveWindowEnd: new Date(Date.now() + b.liveWindowHours * 3600 * 1000),
     },
   });

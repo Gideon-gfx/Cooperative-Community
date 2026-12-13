@@ -159,7 +159,7 @@ export default function AjoPool() {
         <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 16 }}>{t('heldByCollector')}</Text>
         <Text style={{ color: '#fff', fontSize: 32, fontWeight: '800' }}>{money(funds.heldByCollector, cur)}</Text>
         {funds.lastAttestation && funds.lastAttestation.mismatch !== 0 && <Text style={{ color: colors.accent, fontWeight: '700' }}>⚠️ Collector&apos;s last statement did not match the ledger</Text>}
-        <Button title={`📖 ${t('ledger')}`} variant="accent" onPress={() => router.push(`/ajo/${poolId}/ledger`)} />
+        <Button title={t('ledger')} icon="receipt-outline" variant="accent" onPress={() => router.push(`/ajo/${poolId}/ledger`)} />
       </Card>
 
       {/* Rules */}
@@ -260,7 +260,7 @@ export default function AjoPool() {
                         {row.payments.some((p) => p.status === 'PENDING') && <Button title={t('verify')} onPress={() => verify(row)} />}
                         {row.status !== 'VERIFIED' && row.remaining > 0 && (
                           <View style={{ gap: 8 }}>
-                            <Button title="💵 Record cash from member" variant="outline" onPress={() => { setAmount(String(row.remaining)); setSheet({ kind: 'cash', scheduleId: sl.id, row }); }} />
+                            <Button title="Record cash from member" icon="cash-outline" variant="outline" onPress={() => { setAmount(String(row.remaining)); setSheet({ kind: 'cash', scheduleId: sl.id, row }); }} />
                             {row.status === 'MISSED' && <Button title="Cover this share myself" variant="outline" onPress={() => cover(row)} />}
                           </View>
                         )}

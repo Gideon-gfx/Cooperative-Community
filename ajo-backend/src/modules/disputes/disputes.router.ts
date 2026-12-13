@@ -1,15 +1,18 @@
 import { Router } from 'express';
+import type { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import { prisma } from '../../lib/prisma';
 import { HttpError } from '../../lib/errors';
 import { assertGroupMember } from '../../lib/access';
 import { audit } from '../../lib/audit';
-import { safeSmsAndEmail } from '../../lib/notify';
+import { safeEmail, safeSmsAndEmail } from '../../lib/notify';
 import { objectId } from '../../lib/validators';
 import { authenticate } from '../../middleware/auth.middleware';
 
 export const disputesRouter = Router();
 disputesRouter.use(authenticate);
+
+const PLATFORM_DISPUTE_EMAIL = 'theccajo@gmail.com';
 
 disputesRouter.post('/', async (req, res) => {
   const b = z
@@ -28,25 +31,39 @@ disputesRouter.post('/', async (req, res) => {
     `Dispute raised in ${group.name}`,
     `A member raised a dispute in "${group.name}": ${b.kind.replace(/_/g, ' ').toLowerCase()}. Please review it in ÀJỌ app.`,
   );
+  await safeEmail(
+    PLATFORM_DISPUTE_EMAIL,
+    'ÀJỌ dispute needs review',
+    `A new dispute was raised. Reference: ${dispute.id}. Category: ${b.kind.replace(/_/g, ' ').toLowerCase()}. Open the admin dashboard to review and respond.`,
+  );
   await audit(req.user!.id, 'DISPUTE_RAISED', 'Dispute', dispute.id, { kind: b.kind });
   res.status(201).json({ dispute });
 });
 
-/** Collector sees every dispute in their group; a member sees their own; a platform admin sees escalated ones everywhere. */
+/** Collectors see their group's disputes, members see their own, and platform admins see unresolved disputes. */
 disputesRouter.get('/', async (req, res) => {
   const q = z.object({ groupId: objectId.optional() }).parse(req.query);
   const me = req.user!;
-  let where;
+  let where: Prisma.DisputeWhereInput;
   if (q.groupId) {
     const group = await prisma.communityGroup.findUnique({ where: { id: q.groupId } });
     if (!group) throw new HttpError(404, 'Group not found');
     await assertGroupMember(q.groupId, me.id);
     where = group.adminId === me.id || me.role === 'ADMIN' ? { groupId: q.groupId } : { groupId: q.groupId, raisedById: me.id };
-  } else if (me.role === 'ADMIN') where = { status: 'ESCALATED' as const };
+  } else if (me.role === 'ADMIN') where = { status: { in: ['OPEN', 'ESCALATED'] } };
   else where = { raisedById: me.id };
   const disputes = await prisma.dispute.findMany({ where, orderBy: { createdAt: 'desc' }, take: 100 });
-  const names = await prisma.user.findMany({ where: { id: { in: disputes.map((d) => d.raisedById) } }, select: { id: true, fullName: true } });
-  res.json({ disputes: disputes.map((d) => ({ ...d, raisedByName: names.find((n) => n.id === d.raisedById)?.fullName })) });
+  const [names, groups] = await Promise.all([
+    prisma.user.findMany({ where: { id: { in: disputes.map((d) => d.raisedById) } }, select: { id: true, fullName: true } }),
+    prisma.communityGroup.findMany({ where: { id: { in: disputes.map((d) => d.groupId) } }, select: { id: true, name: true } }),
+  ]);
+  res.json({
+    disputes: disputes.map((d) => ({
+      ...d,
+      raisedByName: names.find((n) => n.id === d.raisedById)?.fullName,
+      groupName: groups.find((g) => g.id === d.groupId)?.name,
+    })),
+  });
 });
 
 /** Any group member involved can take a dispute above the collector, to the platform admin. */
@@ -58,6 +75,11 @@ disputesRouter.post('/:id/escalate', async (req, res) => {
   const updated = await prisma.dispute.update({ where: { id: d.id }, data: { status: 'ESCALATED' } });
   const admins = await prisma.user.findMany({ where: { role: 'ADMIN' } });
   for (const a of admins) await safeSmsAndEmail(a.phoneNumber, a.email, 'ÀJỌ dispute escalated', 'ÀJỌ: a dispute was escalated and needs review.');
+  await safeEmail(
+    PLATFORM_DISPUTE_EMAIL,
+    'ÀJỌ dispute escalated',
+    `A dispute was escalated to the platform admin. Reference: ${d.id}. Open the admin dashboard to review and respond.`,
+  );
   await audit(req.user!.id, 'DISPUTE_ESCALATED', 'Dispute', d.id);
   res.json({ dispute: updated });
 });

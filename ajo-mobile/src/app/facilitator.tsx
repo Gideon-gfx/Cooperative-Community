@@ -4,12 +4,18 @@ import { Alert } from '../components/feedback';
 import { useQuery } from '@tanstack/react-query';
 import { api, errMsg } from '../api/client';
 import { useAuth } from '../auth/AuthContext';
-import { Button, Card, Loading, Screen, Sheet, s } from '../components/ui';
-import { Chips, Field, SectionTitle } from '../components/widgets';
+import { Button, Card, Loading, Screen, Sheet, StatusBadge, s } from '../components/ui';
+import { Chips, SectionTitle } from '../components/widgets';
 import { LangToggle, ModeLabel, ReadOnlyBanner, StatusCard, useRefreshModule } from '../components/igba';
 import { useRouter } from 'expo-router';
 
-interface Custody { approvedTier: number; requestedTier: number | null; pendingTier: number | null; eligibleTier: number; cleanRecord: { clean: boolean }; completedCycles: number }
+interface Custody {
+  approvedTier: number; requestedTier: number | null; pendingTier: number | null; eligibleTier: number;
+  cleanRecord: { clean: boolean }; completedCycles: number;
+  bvnVerified: boolean; ninVerified: boolean; bvnNameMatch: boolean; ninNameMatch: boolean;
+  identityReviewStatus: 'PENDING' | 'APPROVED' | 'REJECTED' | null;
+  identityReviewKind: 'BVN' | 'NIN' | null; identityReviewNote: string | null;
+}
 interface Group { id: string; name: string; adminId: string; fundsMode?: string; pendingFundsMode?: string | null }
 interface CollectorRec { collector: string; disputeRatePct: string; onTimeConfirmationPct: string; entriesInWindow: number; cleanRecord: boolean; completedCycles: number }
 
@@ -22,7 +28,6 @@ export default function Facilitator() {
   const groups = useQuery({ queryKey: ['my-groups'], queryFn: async () => (await api.get<{ groups: Group[] }>('/groups/mine')).data.groups });
   const [kyc, setKyc] = useState(false);
   const [kind, setKind] = useState<'BVN' | 'NIN'>('BVN');
-  const [idNo, setIdNo] = useState('');
   const [rec, setRec] = useState<{ g: Group; r: CollectorRec } | null>(null);
   const [busy, setBusy] = useState(false);
   if (me.isLoading || groups.isLoading || !me.data) return <Loading />;
@@ -30,19 +35,44 @@ export default function Facilitator() {
   const m = me.data;
 
   const run = async (fn: () => Promise<unknown>) => { setBusy(true); try { await fn(); await refresh(); await Promise.all([me.refetch(), groups.refetch()]); } catch (e) { Alert.alert(t('ib_error'), errMsg(e)); } finally { setBusy(false); } };
-  const verify = () => run(async () => { const { data } = await api.post<{ nameMatch: boolean }>('/payments/custody/kyc', { kind, idNumber: idNo }); setKyc(false); setIdNo(''); Alert.alert(data.nameMatch ? t('ib_verified') : t('ib_nameNoMatch')); });
+  const requestIdentityReview = () => run(async () => {
+    await api.post('/payments/custody/identity-review', { kind });
+    setKyc(false);
+    Alert.alert(t('ib_identityReviewRequested'), t('ib_identityReviewInstructions'));
+  });
   const showRecord = async (g: Group) => { try { setRec({ g, r: (await api.get<CollectorRec>(`/trust/groups/${g.id}/collector`)).data }); } catch (e) { Alert.alert(t('ib_error'), errMsg(e)); } };
 
   return (
     <Screen loaderButtons>
       <LangToggle />
       <ReadOnlyBanner />
+      <SectionTitle>{t('ib_custodianIdentityTitle')}</SectionTitle>
+      <Card style={{ gap: 8 }}>
+        <Text style={s.body}>{t('ib_custodianIdentityIntro')}</Text>
+        <Text style={s.muted}>{t('ib_custodianIdentityName', { name: user?.fullName ?? '' })}</Text>
+      </Card>
       <StatusCard tone={m.approvedTier > 0 ? 'green' : 'yellow'} title={t('ib_custodyLevel', { n: m.approvedTier })} body={t(m.approvedTier > 0 ? 'ib_custodyOk' : 'ib_custodyNone')} speakText={t(m.approvedTier > 0 ? 'ib_custodyOk' : 'ib_custodyNone')} />
       <Card>
+        <Text style={s.h3}>{t('ib_identityChecks')}</Text>
+        <Text style={s.body}>{t('ib_bvnStatus')}: {m.bvnVerified && m.bvnNameMatch ? t('ib_verified') : t('ib_notVerified')}</Text>
+        <Text style={s.body}>{t('ib_ninStatus')}: {m.ninVerified && m.ninNameMatch ? t('ib_verified') : t('ib_notVerified')}</Text>
+        {m.identityReviewStatus && (
+          <View style={s.row}>
+            <Text style={s.body}>{t('ib_identityReviewStatus', { kind: m.identityReviewKind ?? '' })}</Text>
+            <StatusBadge status={m.identityReviewStatus} />
+          </View>
+        )}
+        {m.identityReviewNote ? <Text style={s.muted}>{m.identityReviewNote}</Text> : null}
+        <Text style={s.muted}>{t('ib_identityReviewInstructions')}</Text>
         <Text style={s.body}>{t('ib_cyclesDone', { n: m.completedCycles })}</Text>
         <Text style={s.body}>{m.cleanRecord.clean ? `🟢 ${t('ib_cleanRecord')}` : `🟡 ${t('ib_notCleanRecord')}`}</Text>
         {m.pendingTier ? <Text style={s.muted}>{t('ib_tierPending', { n: m.pendingTier })}</Text> : null}
-        <Button title={t('ib_verifyId')} variant="outline" onPress={() => setKyc(true)} />
+        <Button
+          title={t(m.identityReviewStatus === 'PENDING' ? 'ib_identityReviewWaiting' : (m.bvnVerified && m.bvnNameMatch ? 'ib_requestAdditionalIdReview' : 'ib_verifyId'))}
+          variant="outline"
+          disabled={m.identityReviewStatus === 'PENDING' || (m.bvnVerified && m.bvnNameMatch && m.ninVerified && m.ninNameMatch)}
+          onPress={() => { setKind(m.bvnVerified && m.bvnNameMatch && !m.ninVerified ? 'NIN' : 'BVN'); setKyc(true); }}
+        />
         {m.eligibleTier > m.approvedTier && <Button title={t('ib_requestTier', { n: m.eligibleTier })} variant="accent" loading={busy} onPress={() => run(() => api.post('/payments/custody/tier/request', { tier: m.eligibleTier }))} />}
       </Card>
 
@@ -64,9 +94,15 @@ export default function Facilitator() {
       <Sheet title={t('ib_verifyId')} visible={kyc} onClose={() => setKyc(false)}>
         <View style={{ gap: 12 }}>
           <Text style={s.muted}>{t('ib_kycPrivacy')}</Text>
-          <Chips<'BVN' | 'NIN'> value={kind} onChange={setKind} options={[{ value: 'BVN', label: 'BVN' }, { value: 'NIN', label: 'NIN' }]} />
-          <Field label={t('ib_idNumber')} value={idNo} onChangeText={setIdNo} keyboardType="number-pad" maxLength={11} secure />
-          <Button title={t('ib_verify')} loading={busy} disabled={!/^\d{11}$/.test(idNo)} onPress={verify} />
+          <Chips<'BVN' | 'NIN'>
+            value={kind}
+            onChange={setKind}
+            options={[
+              ...(!(m.bvnVerified && m.bvnNameMatch) ? [{ value: 'BVN' as const, label: 'BVN' }] : []),
+              ...(!(m.ninVerified && m.ninNameMatch) ? [{ value: 'NIN' as const, label: 'NIN' }] : []),
+            ]}
+          />
+          <Button title={t('ib_requestIdentityReview')} loading={busy} onPress={requestIdentityReview} />
         </View>
       </Sheet>
       <Sheet title={rec?.g.name ?? ''} visible={!!rec} onClose={() => setRec(null)}>

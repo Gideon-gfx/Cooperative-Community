@@ -9,7 +9,7 @@ jest.mock('../services/termii.service', () => ({ sendSms: async (to: string, msg
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 let rs: MongoMemoryReplSet;
-let prisma: any, ajo: any, ccgb: any, ledger: any, trust: any, ussd: any, security: any;
+let prisma: any, ajo: any, ccgb: any, ccgbTransport: any, ledger: any, trust: any, ussd: any, security: any;
 
 const mkUser = (phone: string, name: string, extra: Record<string, unknown> = {}) =>
   prisma.user.create({ data: { phoneNumber: phone, fullName: name, isVerified: true, ...extra } });
@@ -26,6 +26,7 @@ beforeAll(async () => {
   ({ prisma } = require('../lib/prisma'));
   ajo = require('../modules/ajo/ajo.service');
   ccgb = require('../modules/ccgb/ccgb.service');
+  ccgbTransport = require('../modules/ccgb/ccgb.transport');
   ledger = require('../services/ledger.service');
   trust = require('../services/trust.service');
   ussd = require('../modules/ussd/ussd.service');
@@ -183,6 +184,12 @@ describe('Àjọ with collector custody', () => {
     expect(csv).toContain('LEDGER');
     await expect(ajo.exportPoolCsv(A.id, schedules[0].ajoPoolId)).rejects.toThrow(/collector/i);
   });
+
+  it('exports the account ledger as an Excel workbook for pool members', async () => {
+    const workbook = await ajo.exportPoolXlsx(collector.id, schedules[0].ajoPoolId);
+    expect(workbook.subarray(0, 2).toString()).toBe('PK');
+    await expect(ajo.exportPoolXlsx(id('9'), schedules[0].ajoPoolId)).rejects.toThrow(/member/i);
+  });
 });
 
 describe('PIN + USSD for an assisted account (no smartphone)', () => {
@@ -215,12 +222,19 @@ describe('Food pool with collector custody', () => {
   it('shares, confirmed payments, vote, lock at a fixed price', async () => {
     collector = await mkUser('+2348000000201', 'Baba Food', { role: 'COLLECTOR', collectorApproved: true, locationLat: 6.5, locationLng: 3.3 });
     [A, B, C] = await Promise.all([mkUser('+2348000000202', 'A'), mkUser('+2348000000203', 'B'), mkUser('+2348000000204', 'C')]);
-    driver = await mkUser('+2348000000205', 'Driver', { role: 'TRANSPORTER', locationLat: 6.5, locationLng: 3.31 });
+    driver = await mkUser('+2348000000205', 'Driver', {
+      role: 'TRANSPORTER', transporterAvailable: true, transporterLat: 6.5, transporterLng: 3.31, transporterLocationUpdatedAt: new Date(),
+    });
     supplierUser = await mkUser('+2348000000206', 'Supplier');
     supplier = await prisma.ccgbSupplier.create({ data: { userId: supplierUser.id, businessName: 'Rice Mill', supplierType: 'FACTORY', isAdminApproved: true, locationLat: 6.5, locationLng: 3.3 } });
     product = await prisma.ccgbProduct.create({ data: { supplierId: supplier.id, name: 'Rice 50kg', category: 'grains', unitPrice: 7000, kgWeightPerUnit: 50 } });
     group = await prisma.communityGroup.create({ data: { name: 'Food Group', adminId: collector.id, members: { create: [collector, A, B, C].map((u) => ({ userId: u.id })) } } });
-    pool = await prisma.foodPool.create({ data: { groupId: group.id, contributionAmt: 5000, targetMembers: 3, communityHubAddr: 'Hall', liveWindowEnd: new Date(Date.now() + 3600_000) } });
+    pool = await prisma.foodPool.create({
+      data: {
+        groupId: group.id, contributionAmt: 5000, targetMembers: 3, communityHubAddr: 'Hall',
+        communityHubLat: 6.5, communityHubLng: 3.3, liveWindowEnd: new Date(Date.now() + 3600_000),
+      },
+    });
 
     members = {};
     for (const [u, shares] of [[A, 2], [B, 1], [C, 1]] as const) members[u.id] = await ccgb.joinFoodPool(u.id, pool.id, 'https://x/proof.jpg', shares);
@@ -236,9 +250,10 @@ describe('Food pool with collector custody', () => {
 
     const res = await ccgb.lockAndProcessPool(pool.id);
     // 20000 − 5000 base transport (supplier = hub, 0 km) = 15000 → 2 whole units at the locked ₦7000
-    expect(res).toMatchObject({ transportFee: 5000, netFoodBudget: 15000, units: 2, orderAmount: 14000, leftover: 1000, driverId: driver.id });
+    expect(res).toMatchObject({ transportFee: 5000, netFoodBudget: 15000, units: 2, orderAmount: 14000, leftover: 1000, driverId: null });
+    await expect(ccgbTransport.acceptDeliveryJob(driver.id, pool.id)).resolves.toMatchObject({ accepted: true, status: 'DISPATCHED' });
     pool = await prisma.foodPool.findUniqueOrThrow({ where: { id: pool.id } });
-    expect(pool).toMatchObject({ status: 'LOCKED', lockedUnitPrice: 7000, orderKg: 100 });
+    expect(pool).toMatchObject({ status: 'DISPATCHED', driverId: driver.id, lockedUnitPrice: 7000, orderKg: 100 });
   });
 
   it('price is locked while the order is in progress', async () => {

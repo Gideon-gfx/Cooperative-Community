@@ -172,7 +172,12 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     expect(denied.status).toBe(403);
     const admin = await prisma.user.create({ data: { phoneNumber: '+2348099999999', fullName: 'Admin', role: 'ADMIN', isVerified: true } });
     const jwt = require('jsonwebtoken').sign({ userId: admin.id, role: 'ADMIN', phone: admin.phoneNumber }, 'test-secret');
+    expect((await call('GET', '/api/auth/admin/collectors/pending', baba.token)).status).toBe(403);
+    expect((await call('GET', '/api/auth/admin/collectors/pending', jwt)).json.collectors).toContainEqual(expect.objectContaining({ id: baba.user.id, fullName: 'Baba Alajo' }));
+    expect((await call('GET', '/api/auth/admin/users', baba.token)).status).toBe(403);
+    expect((await call('GET', '/api/auth/admin/users?q=Baba', jwt)).json.users).toContainEqual(expect.objectContaining({ id: baba.user.id, role: 'COLLECTOR' }));
     expect((await call('PATCH', `/api/auth/admin/collectors/${baba.user.id}/approve`, jwt)).status).toBe(200);
+    expect((await call('GET', '/api/auth/admin/collectors/pending', jwt)).json.collectors).not.toContainEqual(expect.objectContaining({ id: baba.user.id }));
     const ok = await call('POST', '/api/groups/create', baba.token, { name: 'Market Women', country: 'NG' });
     expect(ok.status).toBe(201);
     group = ok.json.group;
@@ -271,6 +276,15 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
       startDate: startDate.toISOString(), endDate: invalidEndDate.toISOString(),
     });
     expect(invalidRange.status).toBe(400);
+    const disposable = await call('POST', '/api/ajo/pools/create', baba.token, {
+      groupId: group.id, title: 'Pool to delete', amountPerMember: 2000, cycleFrequency: 'WEEKLY', collectorFeePct: 2, memberIds,
+      startDate: startDate.toISOString(), endDate: endDate.toISOString(), preserveOrder: true,
+    });
+    expect(disposable.status).toBe(201);
+    expect((await call('DELETE', `/api/ajo/pools/${disposable.json.pool.id}`, ada.token)).status).toBe(403);
+    expect((await call('DELETE', `/api/ajo/pools/${disposable.json.pool.id}`, baba.token)).status).toBe(200);
+    expect((await call('GET', `/api/ajo/pools/${disposable.json.pool.id}`, baba.token)).status).toBe(404);
+
     const r = await call('POST', '/api/ajo/pools/create', baba.token, {
       groupId: group.id, title: 'Weekly Àjọ', amountPerMember: 2000, cycleFrequency: 'WEEKLY', collectorFeePct: 2, memberIds,
       startDate: startDate.toISOString(), endDate: endDate.toISOString(), preserveOrder: true, graceDays: 1,
@@ -288,6 +302,7 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     const mine = await call('GET', '/api/ajo/my-pools', bola.token);
     expect(mine.status).toBe(200);
     expect(mine.json.pools).toHaveLength(1);
+    expect(mine.json.pools[0]).toMatchObject({ id: pool.id, cycleFrequency: 'WEEKLY', endDate: pool.endDate });
     expect(mine.json.notifications.filter((n: any) => n.kind === 'DUE').length).toBeGreaterThan(0);
     const detail = await call('GET', `/api/ajo/pools/${pool.id}`, bola.token);
     expect(detail.json.funds).toMatchObject({ heldByCollector: 0, totalIn: 0 });
@@ -299,6 +314,7 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     const first = pool.schedules[0]; // Ada collects; Bola and Mama Ngozi pay
     const rec = await call('POST', '/api/ajo/contributions/record', bola.token, { scheduleId: first.id, method: 'TRANSFER', reference: 'GT-123' });
     expect(rec.status).toBe(201);
+    expect((await call('DELETE', `/api/ajo/pools/${pool.id}`, baba.token)).status).toBe(400);
     const view = await call('GET', `/api/ajo/schedules/${first.id}/contributions`, baba.token);
     const bolaRow = view.json.contributions.find((c: any) => c.contributorName === 'Bola Member');
     expect(bolaRow.payments[0]).toMatchObject({ status: 'PENDING', amount: 2000 });
@@ -336,6 +352,16 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
 
     const ledger = await call('GET', `/api/ajo/pools/${pool.id}/ledger`, bola.token); // any member can see it
     expect(ledger.json).toMatchObject({ totalIn: 4000, totalOut: 4000, heldByCollector: 0, currency: 'NGN' });
+    expect(ledger.json.memberNames).toContain('Bola Member');
+    expect(ledger.json.entries.find((entry: any) => entry.referenceNumber === 'GT-123')).toMatchObject({
+      account: 'Bola Member',
+      voucherType: 'TRANSFER',
+      referenceNumber: 'GT-123',
+    });
+    expect(Date.parse(ledger.json.entries.find((entry: any) => entry.referenceNumber === 'GT-123').postingDate)).not.toBeNaN();
+    const spreadsheet = await call('GET', `/api/ajo/pools/${pool.id}/export.xlsx`, bola.token);
+    expect(spreadsheet.status).toBe(200);
+    expect(spreadsheet.text.slice(0, 2)).toBe('PK');
 
     // Ada is told to confirm and sees it in her notices; then confirms
     const adaMine = await call('GET', '/api/ajo/my-pools', ada.token);
@@ -425,11 +451,18 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
   it('disputes: member raises, escalates; once escalated the collector cannot close it', async () => {
     const d = await call('POST', '/api/disputes', bola.token, { groupId: group.id, kind: 'COLLECTOR_CONDUCT', description: 'Collector is not answering calls' });
     expect(d.status).toBe(201);
+    expect(mails.filter((mail) => mail.to === 'theccajo@gmail.com').pop()?.text).toContain(d.json.dispute.id);
     expect((await call('GET', `/api/disputes?groupId=${group.id}`, baba.token)).json.disputes).toHaveLength(1);
     expect((await call('GET', `/api/disputes?groupId=${group.id}`, ada.token)).json.disputes).toHaveLength(0); // Ada can't see Bola's
     expect((await call('POST', `/api/disputes/${d.json.dispute.id}/escalate`, ada.token)).status).toBe(403);
     expect((await call('POST', `/api/disputes/${d.json.dispute.id}/escalate`, bola.token)).status).toBe(200);
+    const admin = await prisma.user.create({ data: { email: 'platform-admin@example.com', fullName: 'Platform Admin', role: 'ADMIN' } });
+    const adminToken = require('jsonwebtoken').sign({ userId: admin.id, role: 'ADMIN' }, 'test-secret');
+    expect((await call('GET', '/api/disputes', adminToken)).json.disputes).toContainEqual(expect.objectContaining({ id: d.json.dispute.id, status: 'ESCALATED' }));
+    expect(mails.filter((mail) => mail.to === 'theccajo@gmail.com').pop()?.text).toContain(d.json.dispute.id);
     expect((await call('PATCH', `/api/disputes/${d.json.dispute.id}/resolve`, baba.token, { resolution: 'All good' })).status).toBe(403);
+    expect((await call('PATCH', `/api/disputes/${d.json.dispute.id}/resolve`, adminToken, { resolution: 'We reviewed and responded to this report.' })).status).toBe(200);
+    expect(mails.filter((mail) => mail.to === 'test-08033333333@example.com').pop()?.text).toContain('We reviewed and responded');
   });
 
   it('SMS commands work for feature phones', async () => {
@@ -446,8 +479,36 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     const jobs = await call('GET', '/api/ccgb/jobs', driver.token);
     expect(jobs.status).toBe(200);
     expect(jobs.json.jobs).toEqual([]);
+    expect((await call('GET', '/api/ccgb/jobs/open', bola.token)).status).toBe(403);
+    expect((await call('GET', '/api/ccgb/transport/me', driver.token)).json).toMatchObject({ available: false, sharingLocation: false });
+    expect((await call('PATCH', '/api/ccgb/transport/availability', driver.token, { available: true, latitude: 6.5, longitude: 3.3 })).json).toMatchObject({ available: true, sharingLocation: true });
+    expect((await call('GET', '/api/ccgb/jobs/open', driver.token)).json.jobs).toEqual([]);
+    expect((await call('PATCH', '/api/ccgb/transport/location', driver.token, { latitude: 100, longitude: 3.3 })).status).toBe(400);
+    expect((await call('PATCH', '/api/ccgb/transport/availability', driver.token, { available: false })).json).toMatchObject({ available: false, sharingLocation: false });
     // a driver is not a group member, so they cannot read a group's pool
     expect((await call('GET', `/api/ajo/pools/${pool.id}`, driver.token)).status).toBe(403);
+  });
+
+  it('lets platform admins review supplier applications', async () => {
+    const applicant = await login('08077773331', 'Supplier Applicant');
+    const registered = await call('POST', '/api/ccgb/suppliers/register', applicant.token, { businessName: 'Market Farm', supplierType: 'FARMER' });
+    expect(registered.status).toBe(201);
+    const admin = await prisma.user.create({ data: { phoneNumber: '+2348000001000', fullName: 'Supplier Review Admin', role: 'ADMIN', isVerified: true } });
+    const adminToken = require('jsonwebtoken').sign({ userId: admin.id, role: 'ADMIN', phone: admin.phoneNumber }, 'test-secret');
+
+    expect((await call('GET', '/api/ccgb/admin/suppliers/pending', applicant.token)).status).toBe(403);
+    const pending = await call('GET', '/api/ccgb/admin/suppliers/pending', adminToken);
+    expect(pending.status).toBe(200);
+    expect(pending.json.suppliers).toContainEqual(expect.objectContaining({
+      id: registered.json.supplier.id,
+      businessName: 'Market Farm',
+      user: expect.objectContaining({ fullName: 'Supplier Applicant' }),
+    }));
+
+    expect((await call('PATCH', `/api/ccgb/admin/suppliers/${registered.json.supplier.id}/approve`, adminToken, { approved: true })).status).toBe(200);
+    expect((await call('PATCH', '/api/ccgb/suppliers/me/location', applicant.token, { latitude: 6.5244, longitude: 3.3792 })).status).toBe(200);
+    expect((await call('GET', '/api/ccgb/suppliers/me', applicant.token)).json.supplier).toMatchObject({ locationLat: 6.5244, locationLng: 3.3792 });
+    expect((await call('GET', '/api/ccgb/admin/suppliers/pending', adminToken)).json.suppliers).not.toContainEqual(expect.objectContaining({ id: registered.json.supplier.id }));
   });
 
   it('lets a member set or change their PIN without relying on email delivery', async () => {
@@ -510,5 +571,22 @@ describe('HTTP: a collector runs an Àjọ pool end to end', () => {
     });
     expect((await call('PATCH', `/api/financial-assistance/requests/${requestId}/status`, otherMember.token, { status: 'COMPLETED' })).status).toBe(403);
     expect((await call('PATCH', `/api/financial-assistance/requests/${requestId}/status`, applicant.token, { status: 'COMPLETED' })).status).toBe(200);
+  });
+
+  it('keeps a pending trade master application read-only until it is cancelled', async () => {
+    expect((await call('GET', '/api/contracts/masters/me')).status).toBe(401);
+    const applicant = await login('08077774441', 'Trade Master Applicant');
+    expect((await call('GET', '/api/contracts/masters/me', applicant.token)).json.application).toBeNull();
+
+    expect((await call('POST', '/api/contracts/masters/apply', applicant.token, { tradeCategories: ['Tailoring', 'Weaving'] })).status).toBe(201);
+    const pending = await call('GET', '/api/contracts/masters/me', applicant.token);
+    expect(pending.json.application).toMatchObject({ status: 'PENDING', tradeCategories: ['tailoring', 'weaving'] });
+    expect((await call('POST', '/api/contracts/masters/apply', applicant.token, { tradeCategories: ['Carpentry'] })).status).toBe(409);
+    expect((await call('GET', '/api/contracts/masters/me', applicant.token)).json.application.tradeCategories).toEqual(['tailoring', 'weaving']);
+
+    expect((await call('DELETE', '/api/contracts/masters/me', applicant.token)).json).toEqual({ cancelled: true });
+    expect((await call('GET', '/api/contracts/masters/me', applicant.token)).json.application).toBeNull();
+    expect((await call('DELETE', '/api/contracts/masters/me', applicant.token)).status).toBe(409);
+    expect((await call('POST', '/api/contracts/masters/apply', applicant.token, { tradeCategories: ['Carpentry'] })).status).toBe(201);
   });
 });

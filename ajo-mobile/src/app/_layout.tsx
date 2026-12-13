@@ -7,6 +7,7 @@ import { PersistQueryClientProvider } from '@tanstack/react-query-persist-client
 import { createAsyncStoragePersister } from '@tanstack/query-async-storage-persister';
 import { Image, View } from 'react-native';
 import { useFonts } from 'expo-font';
+import { Ionicons } from '@expo/vector-icons';
 import { Unbounded_700Bold, Unbounded_800ExtraBold } from '@expo-google-fonts/unbounded';
 import { PlusJakartaSans_500Medium, PlusJakartaSans_700Bold } from '@expo-google-fonts/plus-jakarta-sans';
 import { JetBrainsMono_700Bold } from '@expo-google-fonts/jetbrains-mono';
@@ -16,6 +17,7 @@ import { LoaderProvider } from '../components/GlobalLoader';
 import { OfflineBanner } from '../components/widgets';
 import { useOutboxFlusher } from '../offline';
 import '../notifications/push';
+import { stopDeliveryLocationTracking } from '../services/delivery-location';
 import { colors, fonts } from '../theme';
 import { useEffect } from 'react';
 
@@ -40,15 +42,24 @@ function Routes() {
   useOutboxFlusher(!!user, () => qc.invalidateQueries());
 
   useEffect(() => {
+    if (!ready || user) return;
+    stopDeliveryLocationTracking().catch((error: unknown) => {
+      console.error('[delivery-location] Could not stop tracking after sign-out:', error);
+    });
+  }, [ready, user]);
+
+  useEffect(() => {
     if (!lastNotificationResponse || !ready) return;
-    const poolId = lastNotificationResponse.notification.request.content.data?.poolId;
-    if (user && typeof poolId === 'string') router.push(`/ajo/${encodeURIComponent(poolId)}`);
+    const data = lastNotificationResponse.notification.request.content.data;
+    const poolId = data?.poolId;
+    if (user && data?.screen === 'delivery') router.push('/jobs');
+    else if (user && typeof poolId === 'string') router.push(`/ajo/${encodeURIComponent(poolId)}`);
     void Notifications.clearLastNotificationResponseAsync().catch((error) => {
       console.error('[notifications] Could not clear the handled notification response:', error);
     });
   }, [lastNotificationResponse, ready, router, user]);
 
-  const [fontsReady] = useFonts({ Unbounded_700Bold, Unbounded_800ExtraBold, PlusJakartaSans_500Medium, PlusJakartaSans_700Bold, JetBrainsMono_700Bold });
+  const [fontsReady] = useFonts({ ...Ionicons.font, Unbounded_700Bold, Unbounded_800ExtraBold, PlusJakartaSans_500Medium, PlusJakartaSans_700Bold, JetBrainsMono_700Bold });
   if (!ready || !fontsReady) return <BrandSplash />;
   const head = { headerStyle: { backgroundColor: colors.cocoaNight }, headerTintColor: colors.cream, headerTitleStyle: { fontFamily: fonts.display, fontSize: 16 } };
   return (
@@ -67,7 +78,7 @@ function Routes() {
           <Stack.Screen name="financial-assistance" options={{ title: 'Financial assistance' }} />
           <Stack.Screen name="collector" options={{ title: t('collectorTools') }} />
           <Stack.Screen name="disputes" options={{ title: t('disputes') }} />
-          <Stack.Screen name="jobs" options={{ title: 'Delivery jobs' }} />
+          <Stack.Screen name="jobs" options={{ title: 'Delivery centre' }} />
           <Stack.Screen name="supplier" options={{ title: 'Supplier' }} />
           <Stack.Screen name="groups/[id]/index" options={{ title: 'Group' }} />
           <Stack.Screen name="groups/[id]/members" options={{ title: 'Members' }} />
@@ -94,6 +105,9 @@ function Routes() {
           <Stack.Screen name="import/index" options={{ title: t('ib_importCenter') }} />
           <Stack.Screen name="import/batch/[id]" options={{ title: t('ib_importReview') }} />
           <Stack.Screen name="import/mine" options={{ title: t('ib_myEntries') }} />
+        </Stack.Protected>
+        <Stack.Protected guard={user?.role === 'ADMIN'}>
+          <Stack.Screen name="admin" options={{ title: 'Admin dashboard' }} />
         </Stack.Protected>
       </Stack>
       <FeedbackHost />

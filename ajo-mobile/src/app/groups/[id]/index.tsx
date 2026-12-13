@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { Animated, FlatList, Image, KeyboardAvoidingView, Linking, Modal, PanResponder, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { useHeaderHeight } from '@react-navigation/elements';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import { Alert } from '../../../components/feedback';
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { AudioModule, RecordingPresets, setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus, useAudioRecorder, useAudioRecorderState } from 'expo-audio';
@@ -278,6 +280,7 @@ export default function GroupChat() {
   const { id } = useLocalSearchParams<{ id: string }>();
   const { user, t } = useAuth();
   const router = useRouter();
+  const headerHeight = useHeaderHeight();
   const qc = useQueryClient();
   const [text, setText] = useState('');
   const [members, setMembers] = useState(false);
@@ -448,156 +451,164 @@ export default function GroupChat() {
   };
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: '#EFEAE2' }} behavior={Platform.OS === 'ios' ? 'padding' : undefined} keyboardVerticalOffset={Platform.OS === 'ios' ? 90 : 0}>
-      <View style={{ backgroundColor: colors.primary, padding: 10, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <View style={{ flex: 1 }}>
-          <Text style={{ color: '#fff', fontSize: 18, fontWeight: '800' }} numberOfLines={1}>{data.group.name}</Text>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
-            {data.collector.verified && <Ionicons name="checkmark-circle" size={15} color="#fff" />}
-            <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13 }}>{data.group.archivedAt ? 'Archived group · history only' : `${data.collector.verified ? 'Verified collector' : 'Collector'} · ${data.collector.confirmedPayouts}/${data.collector.completedPayouts} payouts confirmed`}</Text>
-          </View>
-        </View>
-        <Pressable onPress={() => setMembers(true)} accessibilityLabel={`${data.members.length} members`} style={{ minHeight: 40, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 10 }}>
-          <Ionicons name="people-outline" size={19} color="#fff" />
-          <Text style={{ color: '#fff', fontWeight: '700' }}>{data.members.length}</Text>
-        </Pressable>
-      </View>
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ padding: 8, gap: 8 }}>
-        {data.ajoPools.map((p) => <Pressable key={p.id} onPress={() => router.push(`/ajo/${p.id}`)} style={[chip, chipRow]}><Ionicons name="wallet-outline" size={17} color={colors.text} /><Text style={chipText}>{p.title}</Text></Pressable>)}
-        {data.foodPools.map((p) => <Pressable key={p.id} onPress={() => router.push(`/food/${p.id}`)} style={[chip, chipRow]}><Ionicons name="cart-outline" size={17} color={colors.text} /><Text style={chipText}>Food pool</Text></Pressable>)}
-      </ScrollView>
-
-      <FlatList
-        inverted
-        data={messages}
-        keyExtractor={(m) => m.id}
-        contentContainerStyle={{ padding: 12, gap: 12 }}
-        ListFooterComponent={() => (
-          <View style={{ alignItems: 'center', paddingVertical: 12 }}>
-            {loadingHistory ? <Text style={s.muted}>Loading older messages…</Text> : canLoadOlder ? (
-              <Pressable onPress={() => void loadOlderMessages()} accessibilityRole="button" accessibilityLabel="Load older messages">
-                <Text style={{ color: colors.primary, fontWeight: '700' }}>Load older messages</Text>
-              </Pressable>
-            ) : <Text style={s.muted}>You&apos;re at the beginning of your group history.</Text>}
-          </View>
-        )}
-        renderItem={({ item }) => (
-          <MessageRow
-            m={item}
-            groupId={data.group.id}
-            mine={item.sender?.id === user?.id}
-            onReply={replyToMessage}
-            onLongPress={setSelectedMessage}
-            onViewImage={setImagePreview}
-          />
-        )}
-      />
-
-      {data.group.archivedAt ? <Text style={{ padding: 12, textAlign: 'center', color: colors.muted }}>This group is archived. Its history remains available, but new messages are disabled.</Text> : <View style={{ padding: 8, paddingBottom: Platform.OS === 'ios' ? 4 : 8, gap: 6, backgroundColor: '#fff' }}>
-        {replyTo && (
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 6, borderLeftWidth: 3, borderLeftColor: colors.primary, backgroundColor: colors.card, borderRadius: 8 }}>
-            <Ionicons name="arrow-undo-outline" size={18} color={colors.primary} />
-            <View style={{ flex: 1 }}>
-              <Text style={{ color: colors.primary, fontWeight: '700' }}>Replying to {replyTo.sender?.fullName ?? 'message'}</Text>
-              <Text style={s.muted} numberOfLines={1}>{replyTo.isDeleted ? 'Message deleted' : replyTo.messageType === 'AUDIO' ? 'Voice note' : replyTo.content ?? 'Attachment'}</Text>
+    <SafeAreaView style={{ flex: 1 }} edges={['bottom']}>
+      <KeyboardAvoidingView
+        style={{ flex: 1, backgroundColor: '#EFEAE2' }}
+        behavior={Platform.OS === 'ios' || Platform.OS === 'android' ? 'padding' : undefined}
+        keyboardVerticalOffset={headerHeight}
+      >
+        <View style={{ backgroundColor: colors.primary, padding: 10, flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: '#fff', fontSize: 18, fontWeight: '800' }} numberOfLines={1}>{data.group.name}</Text>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4 }}>
+              {data.collector.verified && <Ionicons name="checkmark-circle" size={15} color="#fff" />}
+              <Text style={{ color: 'rgba(255,255,255,0.85)', fontSize: 13 }}>{data.group.archivedAt ? 'Archived group · history only' : `${data.collector.verified ? 'Verified collector' : 'Collector'} · ${data.collector.confirmedPayouts}/${data.collector.completedPayouts} payouts confirmed`}</Text>
             </View>
-            <Pressable onPress={() => setReplyTo(null)} accessibilityRole="button" accessibilityLabel="Cancel reply" style={iconBtn}>
-              <Ionicons name="close" size={20} color={colors.muted} />
-            </Pressable>
           </View>
-        )}
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-          {recording ? (
-            <>
-              <Pressable onPress={() => void discardRecording()} accessibilityRole="button" accessibilityLabel="Delete voice note" style={iconBtn}>
-                <Ionicons name="trash-outline" size={22} color={colors.warning} />
-              </Pressable>
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Waveform samples={recordingWaveform} color={colors.border} playedColor={colors.primary} />
-                <Text style={{ color: colors.muted, fontSize: 12, textAlign: 'center' }}>{Math.floor(recorderStatus.durationMillis / 1000)}s{recordingPaused ? ' · Paused' : ' · Recording'}</Text>
-              </View>
-              <Pressable onPress={toggleRecordingPause} accessibilityRole="button" accessibilityLabel={recordingPaused ? 'Resume voice note' : 'Pause voice note'} style={iconBtn}>
-                <Ionicons name={recordingPaused ? 'play-outline' : 'pause-outline'} size={23} color={colors.primary} />
-              </Pressable>
-              <Pressable onPress={() => void sendRecording()} disabled={voiceBusy} accessibilityRole="button" accessibilityLabel="Send voice note" style={[iconBtn, { backgroundColor: colors.primary, borderRadius: 24, opacity: voiceBusy ? 0.6 : 1 }]}>
-                <Ionicons name="send" size={19} color="#fff" />
-              </Pressable>
-            </>
-          ) : (
-            <>
-              <Pressable onPress={() => setAttachmentsOpen(true)} accessibilityRole="button" accessibilityLabel="Attachments" style={iconBtn}>
-                <Ionicons name="attach-outline" size={25} color={colors.primary} />
-              </Pressable>
-              <TextInput ref={inputRef} style={[s.input, { flex: 1 }]} placeholder="Type a message" value={text} onChangeText={setText} onSubmitEditing={submit} returnKeyType="send" />
-              {text.trim() ? <Button title={t('send')} onPress={submit} loading={send.isPending} /> : (
-                <Pressable onPress={() => void startRecording()} accessibilityRole="button" accessibilityLabel="Record voice note" style={[iconBtn, { backgroundColor: colors.primary, borderRadius: 24 }]}>
-                  <Ionicons name="mic-outline" size={23} color="#fff" />
-                </Pressable>
-              )}
-            </>
-          )}
-        </View>
-      </View>}
-
-      <Sheet title="Share with group" visible={attachmentsOpen} onClose={() => setAttachmentsOpen(false)}>
-        <View style={{ gap: 6 }}>
-          <AttachmentAction icon="images-outline" label="Gallery" onPress={() => void attach(pickImage)} />
-          <AttachmentAction icon="document-text-outline" label="Document" onPress={() => void attach(pickDocument)} />
-          <AttachmentAction icon="alert-circle-outline" label={t('disputes')} onPress={() => { setAttachmentsOpen(false); router.push('/disputes'); }} />
-          {data.isCollector && <AttachmentAction icon="stats-chart-outline" label="Poll" onPress={() => { setAttachmentsOpen(false); setPollOpen(true); }} />}
-        </View>
-      </Sheet>
-
-      {selectedMessage && (
-        <Sheet title="Message options" visible onClose={() => setSelectedMessage(null)}>
-          <View style={{ gap: 6 }}>
-            <MessageAction icon="arrow-undo-outline" label="Reply" onPress={() => replyToMessage(selectedMessage)} />
-            {!selectedMessage.isDeleted && <MessageAction icon="pin-outline" label={selectedMessage.isPinned ? 'Unpin' : 'Pin'} onPress={() => void togglePin(selectedMessage)} />}
-            {!selectedMessage.isDeleted && selectedMessage.sender?.id === user?.id && (
-              <MessageAction icon="trash-outline" label="Delete for everyone" destructive onPress={() => void deleteMessage(selectedMessage)} />
-            )}
-          </View>
-        </Sheet>
-      )}
-
-      <Sheet title={`Members (${data.members.length})`} visible={members} onClose={() => setMembers(false)}>
-        <ScrollView style={{ maxHeight: 420 }}>
-          {data.members.map((m) => (
-            <View key={m.id} style={{ minHeight: TAP, paddingVertical: 6, gap: 4 }}>
-              <View style={s.row}>
-                <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                  <Text style={[s.body, { flexShrink: 1 }]}>{m.fullName}{m.isAdmin ? ' (Collector)' : ''}</Text>
-                  {m.accountType === 'ASSISTED' && <Ionicons name="call-outline" size={16} color={colors.muted} />}
-                </View>
-                <StatusBadge status={m.memberStatus} />
-              </View>
-              <TrustBadge trust={m.trust} />
-            </View>
-          ))}
-        </ScrollView>
-        {data.isCollector && <Button title="Manage members" variant="outline" onPress={() => { setMembers(false); router.push(`/groups/${id}/members`); }} />}
-      </Sheet>
-
-      <Sheet title="New poll" visible={pollOpen} onClose={() => setPollOpen(false)}>
-        <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ gap: 10 }}>
-          <Field label="Question" value={pollTitle} onChangeText={setPollTitle} />
-          <Chips value={pollType} onChange={setPollType} options={[...POLL_TYPES]} />
-          {pollOpts.map((o, i) => <Field key={i} label={`Option ${i + 1}`} value={o} onChangeText={(v) => setPollOpts((p) => p.map((x, j) => (j === i ? v : x)))} />)}
-          {pollOpts.length < 5 && <Button title="+ Add option" variant="outline" onPress={() => setPollOpts((p) => [...p, ''])} />}
-          <Button title="Post poll" disabled={pollTitle.trim().length < 3 || pollOpts.filter((o) => o.trim()).length < 2} onPress={createPoll} />
-        </ScrollView>
-      </Sheet>
-
-      <Modal visible={imagePreview !== null} transparent animationType="fade" onRequestClose={() => setImagePreview(null)}>
-        <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.94)' }}>
-          <Pressable onPress={() => setImagePreview(null)} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }} accessibilityLabel="Close image preview" />
-          {imagePreview && <Image source={{ uri: imagePreview }} resizeMode="contain" style={{ width: '100%', height: '82%' }} />}
-          <Pressable onPress={() => setImagePreview(null)} accessibilityRole="button" accessibilityLabel="Close image preview" style={{ position: 'absolute', top: 24, right: 20, width: TAP, height: TAP, alignItems: 'center', justifyContent: 'center' }}>
-            <Ionicons name="close-circle" size={30} color="#fff" />
+          <Pressable onPress={() => setMembers(true)} accessibilityLabel={`${data.members.length} members`} style={{ minHeight: 40, paddingHorizontal: 12, flexDirection: 'row', alignItems: 'center', gap: 6, backgroundColor: 'rgba(255,255,255,0.2)', borderRadius: 10 }}>
+            <Ionicons name="people-outline" size={19} color="#fff" />
+            <Text style={{ color: '#fff', fontWeight: '700' }}>{data.members.length}</Text>
           </Pressable>
         </View>
-      </Modal>
-    </KeyboardAvoidingView>
+        <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ flexGrow: 0 }} contentContainerStyle={{ padding: 8, gap: 8 }}>
+          {data.ajoPools.map((p) => <Pressable key={p.id} onPress={() => router.push(`/ajo/${p.id}`)} style={[chip, chipRow]}><Ionicons name="wallet-outline" size={17} color={colors.text} /><Text style={chipText}>{p.title}</Text></Pressable>)}
+          {data.foodPools.map((p) => <Pressable key={p.id} onPress={() => router.push(`/food/${p.id}`)} style={[chip, chipRow]}><Ionicons name="cart-outline" size={17} color={colors.text} /><Text style={chipText}>Food pool</Text></Pressable>)}
+        </ScrollView>
+
+        <FlatList
+          style={{ flex: 1 }}
+          inverted
+          data={messages}
+          keyboardShouldPersistTaps="handled"
+          keyExtractor={(m) => m.id}
+          contentContainerStyle={{ padding: 12, gap: 12 }}
+          ListFooterComponent={() => (
+            <View style={{ alignItems: 'center', paddingVertical: 12 }}>
+              {loadingHistory ? <Text style={s.muted}>Loading older messages…</Text> : canLoadOlder ? (
+                <Pressable onPress={() => void loadOlderMessages()} accessibilityRole="button" accessibilityLabel="Load older messages">
+                  <Text style={{ color: colors.primary, fontWeight: '700' }}>Load older messages</Text>
+                </Pressable>
+              ) : <Text style={s.muted}>You&apos;re at the beginning of your group history.</Text>}
+            </View>
+          )}
+          renderItem={({ item }) => (
+            <MessageRow
+              m={item}
+              groupId={data.group.id}
+              mine={item.sender?.id === user?.id}
+              onReply={replyToMessage}
+              onLongPress={setSelectedMessage}
+              onViewImage={setImagePreview}
+            />
+          )}
+        />
+
+        {data.group.archivedAt ? <Text style={{ padding: 12, textAlign: 'center', color: colors.muted }}>This group is archived. Its history remains available, but new messages are disabled.</Text> : <View style={{ flexShrink: 0, padding: 8, paddingBottom: Platform.OS === 'ios' ? 4 : 8, gap: 6, backgroundColor: '#fff' }}>
+          {replyTo && (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 10, paddingVertical: 6, borderLeftWidth: 3, borderLeftColor: colors.primary, backgroundColor: colors.card, borderRadius: 8 }}>
+              <Ionicons name="arrow-undo-outline" size={18} color={colors.primary} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.primary, fontWeight: '700' }}>Replying to {replyTo.sender?.fullName ?? 'message'}</Text>
+                <Text style={s.muted} numberOfLines={1}>{replyTo.isDeleted ? 'Message deleted' : replyTo.messageType === 'AUDIO' ? 'Voice note' : replyTo.content ?? 'Attachment'}</Text>
+              </View>
+              <Pressable onPress={() => setReplyTo(null)} accessibilityRole="button" accessibilityLabel="Cancel reply" style={iconBtn}>
+                <Ionicons name="close" size={20} color={colors.muted} />
+              </Pressable>
+            </View>
+          )}
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            {recording ? (
+              <>
+                <Pressable onPress={() => void discardRecording()} accessibilityRole="button" accessibilityLabel="Delete voice note" style={iconBtn}>
+                  <Ionicons name="trash-outline" size={22} color={colors.warning} />
+                </Pressable>
+                <View style={{ flex: 1, minWidth: 0 }}>
+                  <Waveform samples={recordingWaveform} color={colors.border} playedColor={colors.primary} />
+                  <Text style={{ color: colors.muted, fontSize: 12, textAlign: 'center' }}>{Math.floor(recorderStatus.durationMillis / 1000)}s{recordingPaused ? ' · Paused' : ' · Recording'}</Text>
+                </View>
+                <Pressable onPress={toggleRecordingPause} accessibilityRole="button" accessibilityLabel={recordingPaused ? 'Resume voice note' : 'Pause voice note'} style={iconBtn}>
+                  <Ionicons name={recordingPaused ? 'play-outline' : 'pause-outline'} size={23} color={colors.primary} />
+                </Pressable>
+                <Pressable onPress={() => void sendRecording()} disabled={voiceBusy} accessibilityRole="button" accessibilityLabel="Send voice note" style={[iconBtn, { backgroundColor: colors.primary, borderRadius: 24, opacity: voiceBusy ? 0.6 : 1 }]}>
+                  <Ionicons name="send" size={19} color="#fff" />
+                </Pressable>
+              </>
+            ) : (
+              <>
+                <Pressable onPress={() => setAttachmentsOpen(true)} accessibilityRole="button" accessibilityLabel="Attachments" style={iconBtn}>
+                  <Ionicons name="attach-outline" size={25} color={colors.primary} />
+                </Pressable>
+                <TextInput ref={inputRef} style={[s.input, { flex: 1 }]} placeholder="Type a message" value={text} onChangeText={setText} onSubmitEditing={submit} returnKeyType="send" />
+                {text.trim() ? <Button title={t('send')} onPress={submit} loading={send.isPending} /> : (
+                  <Pressable onPress={() => void startRecording()} accessibilityRole="button" accessibilityLabel="Record voice note" style={[iconBtn, { backgroundColor: colors.primary, borderRadius: 24 }]}>
+                    <Ionicons name="mic-outline" size={23} color="#fff" />
+                  </Pressable>
+                )}
+              </>
+            )}
+          </View>
+        </View>}
+
+        <Sheet title="Share with group" visible={attachmentsOpen} onClose={() => setAttachmentsOpen(false)}>
+          <View style={{ gap: 6 }}>
+            <AttachmentAction icon="images-outline" label="Gallery" onPress={() => void attach(pickImage)} />
+            <AttachmentAction icon="document-text-outline" label="Document" onPress={() => void attach(pickDocument)} />
+            <AttachmentAction icon="alert-circle-outline" label={t('disputes')} onPress={() => { setAttachmentsOpen(false); router.push('/disputes'); }} />
+            {data.isCollector && <AttachmentAction icon="stats-chart-outline" label="Poll" onPress={() => { setAttachmentsOpen(false); setPollOpen(true); }} />}
+          </View>
+        </Sheet>
+
+        {selectedMessage && (
+          <Sheet title="Message options" visible onClose={() => setSelectedMessage(null)}>
+            <View style={{ gap: 6 }}>
+              <MessageAction icon="arrow-undo-outline" label="Reply" onPress={() => replyToMessage(selectedMessage)} />
+              {!selectedMessage.isDeleted && <MessageAction icon="pin-outline" label={selectedMessage.isPinned ? 'Unpin' : 'Pin'} onPress={() => void togglePin(selectedMessage)} />}
+              {!selectedMessage.isDeleted && selectedMessage.sender?.id === user?.id && (
+                <MessageAction icon="trash-outline" label="Delete for everyone" destructive onPress={() => void deleteMessage(selectedMessage)} />
+              )}
+            </View>
+          </Sheet>
+        )}
+
+        <Sheet title={`Members (${data.members.length})`} visible={members} onClose={() => setMembers(false)}>
+          <ScrollView style={{ maxHeight: 420 }}>
+            {data.members.map((m) => (
+              <View key={m.id} style={{ minHeight: TAP, paddingVertical: 6, gap: 4 }}>
+                <View style={s.row}>
+                  <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                    <Text style={[s.body, { flexShrink: 1 }]}>{m.fullName}{m.isAdmin ? ' (Collector)' : ''}</Text>
+                    {m.accountType === 'ASSISTED' && <Ionicons name="call-outline" size={16} color={colors.muted} />}
+                  </View>
+                  <StatusBadge status={m.memberStatus} />
+                </View>
+                <TrustBadge trust={m.trust} />
+              </View>
+            ))}
+          </ScrollView>
+          {data.isCollector && <Button title="Manage members" variant="outline" onPress={() => { setMembers(false); router.push(`/groups/${id}/members`); }} />}
+        </Sheet>
+
+        <Sheet title="New poll" visible={pollOpen} onClose={() => setPollOpen(false)}>
+          <ScrollView style={{ maxHeight: 460 }} contentContainerStyle={{ gap: 10 }}>
+            <Field label="Question" value={pollTitle} onChangeText={setPollTitle} />
+            <Chips value={pollType} onChange={setPollType} options={[...POLL_TYPES]} />
+            {pollOpts.map((o, i) => <Field key={i} label={`Option ${i + 1}`} value={o} onChangeText={(v) => setPollOpts((p) => p.map((x, j) => (j === i ? v : x)))} />)}
+            {pollOpts.length < 5 && <Button title="+ Add option" variant="outline" onPress={() => setPollOpts((p) => [...p, ''])} />}
+            <Button title="Post poll" disabled={pollTitle.trim().length < 3 || pollOpts.filter((o) => o.trim()).length < 2} onPress={createPoll} />
+          </ScrollView>
+        </Sheet>
+
+        <Modal visible={imagePreview !== null} transparent animationType="fade" onRequestClose={() => setImagePreview(null)}>
+          <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(0,0,0,0.94)' }}>
+            <Pressable onPress={() => setImagePreview(null)} style={{ position: 'absolute', top: 0, right: 0, bottom: 0, left: 0 }} accessibilityLabel="Close image preview" />
+            {imagePreview && <Image source={{ uri: imagePreview }} resizeMode="contain" style={{ width: '100%', height: '82%' }} />}
+            <Pressable onPress={() => setImagePreview(null)} accessibilityRole="button" accessibilityLabel="Close image preview" style={{ position: 'absolute', top: 24, right: 20, width: TAP, height: TAP, alignItems: 'center', justifyContent: 'center' }}>
+              <Ionicons name="close-circle" size={30} color="#fff" />
+            </Pressable>
+          </View>
+        </Modal>
+      </KeyboardAvoidingView>
+    </SafeAreaView>
   );
 }
 

@@ -9,7 +9,7 @@ import { round2 } from '../../lib/money';
 import { authenticate, roleGuard } from '../../middleware/auth.middleware';
 import { remainingToPay } from './ajo.logic';
 import {
-  acceptRules, addManualEntry, confirmReceipt, createAjoPool, decideSwap, deleteAjoPool, exportPoolCsv, poolLedger, recordPaystackPayment, recordPayment, recordPayout,
+  acceptRules, addManualEntry, confirmReceipt, createAjoPool, decideSwap, deleteAjoPool, exportPoolCsv, exportPoolXlsx, poolLedger, recordPaystackPayment, recordPayment, recordPayout,
   rejectPayment, requestSwap, respondSwap, verifyContribution,
 } from './ajo.service';
 import { attestFunds } from '../../services/ledger.service';
@@ -88,6 +88,7 @@ ajoRouter.get('/my-pools', async (req, res) => {
   const pools = await prisma.ajoPool.findMany({
     where: { OR: [{ schedules: { some: { recipientId: userId } } }, { contributions: { some: { contributorId: userId } } }, { group: { adminId: userId } }] },
     include: { group: { select: { name: true, currency: true, adminId: true } }, schedules: { where: { recipientId: userId } } },
+    orderBy: { createdAt: 'desc' },
   });
   const mine = await prisma.ajoContribution.findMany({
     where: { contributorId: userId, status: { in: ['PENDING', 'LATE', 'MISSED'] } },
@@ -117,6 +118,7 @@ ajoRouter.get('/my-pools', async (req, res) => {
   res.json({
     pools: pools.map((p) => ({
       id: p.id, title: p.title, groupName: p.group.name, currency: p.group.currency, status: p.status, amountPerMember: p.amountPerMember,
+      cycleFrequency: p.cycleFrequency, endDate: p.endDate,
       isCollector: p.group.adminId === userId,
       myCollectionDate: p.schedules[0]?.payoutDate ?? null,
       nextDueAt: mine.find((c) => c.ajoPoolId === p.id && c.status === 'PENDING')?.dueAt ?? null,
@@ -279,6 +281,13 @@ ajoRouter.get('/pools/:id/export.csv', roleGuard(['COLLECTOR']), async (req, res
   res.setHeader('Content-Type', 'text/csv; charset=utf-8');
   res.setHeader('Content-Disposition', 'attachment; filename="ajo-pool-record.csv"');
   res.send('﻿' + csv);
+});
+
+ajoRouter.get('/pools/:id/export.xlsx', async (req, res) => {
+  const workbook = await exportPoolXlsx(req.user!.id, String(req.params.id));
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', 'attachment; filename="ajo-pool-ledger.xlsx"');
+  res.send(workbook);
 });
 
 // ── Turn swaps ──

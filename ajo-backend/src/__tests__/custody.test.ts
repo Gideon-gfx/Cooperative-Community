@@ -1,5 +1,5 @@
 const mockPrisma: Record<string, any> = {
-  collectorKyc: { findUnique: jest.fn(), update: jest.fn(), upsert: jest.fn() },
+  collectorKyc: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn(), updateMany: jest.fn(), upsert: jest.fn() },
   communityGroup: { findUnique: jest.fn(), findMany: jest.fn(), update: jest.fn(), count: jest.fn() },
   facilitatorAccount: { findUnique: jest.fn(), findMany: jest.fn() },
   fundsEntry: { groupBy: jest.fn(), aggregate: jest.fn(), findMany: jest.fn() },
@@ -17,14 +17,14 @@ import { Prisma } from '@prisma/client';
 import { assertGateOpen, decisions, isPaystackTestMode, launchGates, tierConfig } from '../config/decisions';
 import {
   applyPendingFundsMode, applyPendingTier, approveTier, assertCustodyContribution, assertEscrowOnly, assertPilotLimits, cleanRecord, eligibleTier,
-  evaluateDowngrade, requestFundsMode, StubKycProvider, verifyCollectorIdentity,
+  evaluateDowngrade, requestFundsMode, requestCollectorIdentityReview, reviewCollectorIdentity,
 } from '../modules/payments/custody.service';
 
 const id = (c: string) => c.repeat(24);
 const COLLECTOR = id('a'), GROUP = id('b'), ADMIN = id('c'), ACC = id('d');
 const N = (n: number) => BigInt(n) * 100n; // naira → kobo
 
-const kyc = (over: Record<string, unknown> = {}) => ({ id: id('9'), userId: COLLECTOR, approvedTier: 1, pendingTier: null, requestedTier: null, bvnVerified: true, ninVerified: false, nameMatch: true, addressAttested: false, entityCertVerified: false, licenseDocsVerified: false, entityAccountName: null, boardEndorsed: false, ...over });
+const kyc = (over: Record<string, unknown> = {}) => ({ id: id('9'), userId: COLLECTOR, approvedTier: 1, pendingTier: null, requestedTier: null, bvnVerified: true, ninVerified: false, bvnNameMatch: true, ninNameMatch: false, nameMatch: true, addressAttested: false, entityCertVerified: false, licenseDocsVerified: false, entityAccountName: null, boardEndorsed: false, ...over });
 const group = (over: Record<string, unknown> = {}) => ({ id: GROUP, adminId: COLLECTOR, fundsMode: 'COLLECTOR_CUSTODY', registrationStatus: 'IN_PROGRESS', pendingFundsMode: null, ...over });
 const held = (kobo: bigint) => mockPrisma.fundsEntry.groupBy.mockResolvedValue([{ type: 'CONTRIBUTION', _sum: { amountKobo: kobo } }]);
 
@@ -96,30 +96,47 @@ describe('no biometric data and no raw national ids anywhere in the schema', () 
   it('stores no raw BVN or NIN numbers, only outcomes', () => {
     expect(fields.filter((f) => /^(bvn|nin)(number)?$/i.test(f.name))).toEqual([]);
     const kycFields = fields.filter((f) => f.model === 'CollectorKyc').map((f) => f.name);
-    expect(kycFields).toEqual(expect.arrayContaining(['bvnVerified', 'ninVerified', 'nameMatch', 'providerRef']));
+    expect(kycFields).toEqual(expect.arrayContaining(['bvnVerified', 'ninVerified', 'bvnNameMatch', 'ninNameMatch', 'identityReviewStatus', 'providerRef']));
   });
 });
 
 describe('identity check', () => {
-  it('stub provider: 11 digits verify, ending 000 fails the name match', async () => {
-    const p = new StubKycProvider();
-    expect(await p.verifyIdentity({ kind: 'BVN', idNumber: '12345678901' })).toMatchObject({ verified: true, nameMatch: true });
-    expect(await p.verifyIdentity({ kind: 'BVN', idNumber: '12345678000' })).toMatchObject({ verified: true, nameMatch: false });
-    expect((await p.verifyIdentity({ kind: 'NIN', idNumber: 'abc' })).verified).toBe(false);
-  });
-  it('keeps the outcome and drops the number: it never reaches the DB or the audit log', async () => {
-    mockPrisma.user.findUniqueOrThrow.mockResolvedValue({ fullName: 'A', phoneNumber: '+234' });
+  it('lets a named group custodian request review without submitting an ID number', async () => {
+    mockPrisma.user.findUniqueOrThrow.mockResolvedValue({ fullName: 'A', phoneNumber: '+234', role: 'MEMBER' });
+    mockPrisma.collectorKyc.findUnique.mockResolvedValue(null);
     mockPrisma.collectorKyc.upsert.mockResolvedValue({ id: id('9') });
-    await verifyCollectorIdentity(COLLECTOR, 'BVN', '12345678901');
-    const written = JSON.stringify([mockPrisma.collectorKyc.upsert.mock.calls, mockPrisma.auditLog.create.mock.calls]);
-    expect(written).not.toContain('12345678901');
+    await requestCollectorIdentityReview(COLLECTOR, 'MEMBER', 'BVN');
+    expect(mockPrisma.collectorKyc.upsert.mock.calls[0][0].create).toMatchObject({
+      userId: COLLECTOR, identityReviewStatus: 'PENDING', identityReviewKind: 'BVN',
+    });
+    expect(JSON.stringify(mockPrisma.collectorKyc.upsert.mock.calls)).not.toMatch(/idNumber|123456/);
   });
-  it('a name mismatch is reported but never marks the collector verified for tier 1', async () => {
-    mockPrisma.user.findUniqueOrThrow.mockResolvedValue({ fullName: 'A', phoneNumber: '+234' });
-    mockPrisma.collectorKyc.upsert.mockResolvedValue({ id: id('9') });
-    await expect(verifyCollectorIdentity(COLLECTOR, 'BVN', '12345678000')).rejects.toThrow('does not match');
-    expect(mockPrisma.collectorKyc.upsert.mock.calls[0][0].update.nameMatch).toBe(false);
-    expect(eligibleTier(kyc({ nameMatch: false }) as never, 10, true)).toBe(0);
+  it('does not allow a second identity review while the first is pending', async () => {
+    mockPrisma.user.findUniqueOrThrow.mockResolvedValue({ fullName: 'A', phoneNumber: '+234', role: 'COLLECTOR' });
+    mockPrisma.collectorKyc.findUnique.mockResolvedValue(kyc({ identityReviewStatus: 'PENDING' }));
+    await expect(requestCollectorIdentityReview(COLLECTOR, 'COLLECTOR', 'BVN')).rejects.toThrow('already waiting');
+    expect(mockPrisma.collectorKyc.upsert).not.toHaveBeenCalled();
+  });
+  it('does not let a member request custody verification unless they are a group custodian', async () => {
+    mockPrisma.communityGroup.findMany.mockResolvedValue([]);
+    await expect(requestCollectorIdentityReview(COLLECTOR, 'MEMBER', 'BVN')).rejects.toThrow('named custodian');
+    expect(mockPrisma.user.findUniqueOrThrow).not.toHaveBeenCalled();
+    expect(mockPrisma.collectorKyc.upsert).not.toHaveBeenCalled();
+  });
+  it('marks identity verified only after an administrator approves a pending review', async () => {
+    mockPrisma.collectorKyc.findUnique.mockResolvedValue(kyc({ approvedTier: 0, bvnVerified: false, bvnNameMatch: false, nameMatch: false, identityReviewStatus: 'PENDING', identityReviewKind: 'BVN' }));
+    mockPrisma.collectorKyc.updateMany.mockResolvedValue({ count: 1 });
+    await reviewCollectorIdentity(ADMIN, COLLECTOR, 'APPROVED');
+    expect(mockPrisma.collectorKyc.updateMany.mock.calls[0][0].data).toMatchObject({
+      bvnVerified: true, bvnNameMatch: true, nameMatch: true, identityReviewStatus: 'APPROVED',
+    });
+  });
+  it('rejection never marks identity verified', async () => {
+    mockPrisma.collectorKyc.findUnique.mockResolvedValue(kyc({ approvedTier: 0, bvnVerified: false, bvnNameMatch: false, nameMatch: false, identityReviewStatus: 'PENDING', identityReviewKind: 'BVN' }));
+    mockPrisma.collectorKyc.updateMany.mockResolvedValue({ count: 1 });
+    await reviewCollectorIdentity(ADMIN, COLLECTOR, 'REJECTED', 'Could not confirm identity');
+    expect(mockPrisma.collectorKyc.updateMany.mock.calls[0][0].data).not.toHaveProperty('bvnVerified');
+    expect(mockPrisma.collectorKyc.updateMany.mock.calls[0][0].data).not.toHaveProperty('nameMatch');
   });
 });
 
@@ -129,21 +146,25 @@ describe('which tier a collector qualifies for', () => {
     expect(eligibleTier(kyc() as never, 0, true)).toBe(1);
   });
   it('tier 2 needs NIN + address + board endorsement + 2 clean cycles', () => {
-    const full = kyc({ ninVerified: true, addressAttested: true, boardEndorsed: true });
+    const full = kyc({ ninVerified: true, ninNameMatch: true, addressAttested: true, boardEndorsed: true });
     expect(eligibleTier(full as never, 2, true)).toBe(2);
     expect(eligibleTier(full as never, 1, true)).toBe(1);
     expect(eligibleTier(kyc({ ninVerified: true, addressAttested: true }) as never, 5, true)).toBe(1);
     expect(eligibleTier(kyc({ ninVerified: true, boardEndorsed: true }) as never, 5, true)).toBe(1);
+    expect(eligibleTier(kyc({ ninVerified: true, ninNameMatch: false, addressAttested: true, boardEndorsed: true }) as never, 5, true)).toBe(1);
+  });
+  it('does not trust legacy identity results without an individual name match', () => {
+    expect(eligibleTier(kyc({ bvnNameMatch: false, nameMatch: true }) as never, 5, true)).toBe(0);
   });
   it('tier 3 also needs the entity certificate, licences, an entity account name and 4 clean cycles', () => {
-    const t2 = { ninVerified: true, addressAttested: true, boardEndorsed: true };
+    const t2 = { ninVerified: true, ninNameMatch: true, addressAttested: true, boardEndorsed: true };
     const t3 = kyc({ ...t2, entityCertVerified: true, licenseDocsVerified: true, entityAccountName: 'Badagry Traders Co-op' });
     expect(eligibleTier(t3 as never, 4, true)).toBe(3);
     expect(eligibleTier(t3 as never, 3, true)).toBe(2);
     expect(eligibleTier(kyc({ ...t2, entityCertVerified: true, licenseDocsVerified: true }) as never, 9, true)).toBe(2);
   });
   it('an unclean record holds a collector at tier 1', () => {
-    const full = kyc({ ninVerified: true, addressAttested: true, boardEndorsed: true });
+    const full = kyc({ ninVerified: true, ninNameMatch: true, addressAttested: true, boardEndorsed: true });
     expect(eligibleTier(full as never, 9, false)).toBe(1);
   });
 });
@@ -182,7 +203,7 @@ describe('tier upgrades are never automatic', () => {
     expect(mockPrisma.collectorKyc.update).not.toHaveBeenCalled();
   });
   it('approves a qualified upgrade and audit-logs it', async () => {
-    mockPrisma.collectorKyc.findUnique.mockResolvedValue(kyc({ ninVerified: true, addressAttested: true, boardEndorsed: true }));
+    mockPrisma.collectorKyc.findUnique.mockResolvedValue(kyc({ ninVerified: true, ninNameMatch: true, addressAttested: true, boardEndorsed: true }));
     mockPrisma.ajoPool.count.mockResolvedValue(2);
     await approveTier(ADMIN, COLLECTOR, 2);
     expect(mockPrisma.collectorKyc.update).toHaveBeenCalledWith({ where: { userId: COLLECTOR }, data: expect.objectContaining({ approvedTier: 2 }) });
@@ -235,7 +256,7 @@ describe('custody caps and conditions (every contribution)', () => {
     await expect(assertCustodyContribution({ group: group(), amountKobo: N(5_000) })).rejects.toThrow('₦500000.00 custody limit');
   });
   it('the collector aggregate cap spans all their groups', async () => {
-    mockPrisma.collectorKyc.findUnique.mockResolvedValue(kyc({ approvedTier: 2, ninVerified: true }));
+    mockPrisma.collectorKyc.findUnique.mockResolvedValue(kyc({ approvedTier: 2, ninVerified: true, ninNameMatch: true }));
     mockPrisma.communityGroup.findMany.mockResolvedValue([{ id: id('1') }, { id: id('2') }, { id: id('3') }]);
     held(N(1_500_000)); // 3 groups x 1.5M = 4.5M held, tier 2 allows 4M in total
     await expect(assertCustodyContribution({ group: group(), amountKobo: N(1000) })).rejects.toThrow('across all groups');
@@ -249,7 +270,7 @@ describe('custody caps and conditions (every contribution)', () => {
     await expect(assertCustodyContribution({ group: group(), amountKobo: 1n })).rejects.toThrow('not verified');
   });
   it('tier 3 only takes money into an account named for the registered entity', async () => {
-    mockPrisma.collectorKyc.findUnique.mockResolvedValue(kyc({ approvedTier: 3, entityAccountName: 'Badagry Traders Co-op' }));
+    mockPrisma.collectorKyc.findUnique.mockResolvedValue(kyc({ approvedTier: 3, ninVerified: true, ninNameMatch: true, bvnNameMatch: true, entityAccountName: 'Badagry Traders Co-op' }));
     held(0n);
     mockPrisma.facilitatorAccount.findUnique.mockResolvedValue({ accountName: 'Ade Personal' });
     await expect(assertCustodyContribution({ group: group(), facilitatorAccountId: ACC, amountKobo: N(1000) })).rejects.toThrow("cooperative's name");

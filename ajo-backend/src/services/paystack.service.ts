@@ -42,6 +42,7 @@ export interface VerifiedTransaction {
   reference: string;
   amount: number;
   currency: string;
+  paid_at?: string | null;
   [key: string]: unknown;
 }
 

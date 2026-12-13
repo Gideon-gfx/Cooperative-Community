@@ -9,7 +9,7 @@ import { disbursementStatus, verifyWebhookSignature } from '../../services/payst
 import { serializeEntry } from '../ledger/ledger.router';
 import { recordBillingPayment } from '../billing/billing.service';
 import { PaystackEscrowProvider } from './paystack-escrow.provider';
-import { approveTier, cleanRecord, completedCycles, eligibleTier, requestFundsMode, requestTierUpgrade, verifyCollectorIdentity } from './custody.service';
+import { approveTier, cleanRecord, completedCycles, eligibleTier, requestFundsMode, requestTierUpgrade, requestCollectorIdentityReview, reviewCollectorIdentity } from './custody.service';
 import { contribute, previewFees } from './payments.service';
 import { recordPaystackAjoPayment } from '../ajo/ajo.service';
 
@@ -118,17 +118,62 @@ paymentsRouter.patch('/groups/:groupId/registration', roleGuard(['ADMIN']), asyn
 paymentsRouter.get('/custody/me', async (req, res) => {
   const kyc = await prisma.collectorKyc.findUnique({ where: { userId: req.user!.id } });
   const [{ clean, ...rates }, cycles] = await Promise.all([cleanRecord(req.user!.id), completedCycles(req.user!.id)]);
-  res.json({ approvedTier: kyc?.approvedTier ?? 0, requestedTier: kyc?.requestedTier ?? null, pendingTier: kyc?.pendingTier ?? null, eligibleTier: eligibleTier(kyc, cycles, clean), cleanRecord: { clean, ...rates }, completedCycles: cycles });
+  res.json({
+    approvedTier: kyc?.bvnVerified && kyc.bvnNameMatch ? kyc.approvedTier : 0,
+    requestedTier: kyc?.requestedTier ?? null,
+    pendingTier: kyc?.pendingTier ?? null,
+    eligibleTier: eligibleTier(kyc, cycles, clean),
+    cleanRecord: { clean, ...rates },
+    completedCycles: cycles,
+    bvnVerified: kyc?.bvnVerified ?? false,
+    ninVerified: kyc?.ninVerified ?? false,
+    bvnNameMatch: kyc?.bvnNameMatch ?? false,
+    ninNameMatch: kyc?.ninNameMatch ?? false,
+    identityReviewStatus: kyc?.identityReviewStatus ?? null,
+    identityReviewKind: kyc?.identityReviewKind ?? null,
+    identityReviewNote: kyc?.identityReviewNote ?? null,
+  });
 });
 
-/** The ID number is sent to the verification provider once and never stored or logged. */
-paymentsRouter.post('/custody/kyc', roleGuard(['COLLECTOR', 'FACILITATOR']), async (req, res) => {
-  const b = z.object({ kind: z.enum(['BVN', 'NIN']), idNumber: z.string().regex(/^\d{11}$/, 'Must be 11 digits') }).parse(req.body);
-  const kyc = await verifyCollectorIdentity(req.user!.id, b.kind, b.idNumber);
-  res.json({ bvnVerified: kyc.bvnVerified, ninVerified: kyc.ninVerified, nameMatch: kyc.nameMatch, approvedTier: kyc.approvedTier });
+/** Submit a request for an administrator to review identity evidence outside the app. No ID number is accepted. */
+paymentsRouter.post('/custody/identity-review', async (req, res) => {
+  const { kind } = z.object({ kind: z.enum(['BVN', 'NIN']) }).parse(req.body);
+  const review = await requestCollectorIdentityReview(req.user!.id, req.user!.role, kind);
+  res.status(202).json({ identityReviewStatus: review.identityReviewStatus, identityReviewKind: review.identityReviewKind });
 });
 
-paymentsRouter.post('/custody/tier/request', roleGuard(['COLLECTOR', 'FACILITATOR']), async (req, res) => {
+paymentsRouter.get('/custody/admin/identity-reviews', roleGuard(['ADMIN']), async (_req, res) => {
+  const reviews = await prisma.collectorKyc.findMany({
+    where: { identityReviewStatus: 'PENDING' },
+    orderBy: { identityRequestedAt: 'asc' },
+    take: 100,
+    select: { userId: true, identityReviewKind: true, identityRequestedAt: true },
+  });
+  const userIds = reviews.map((review) => review.userId);
+  const [users, groups] = userIds.length
+    ? await Promise.all([
+        prisma.user.findMany({ where: { id: { in: userIds } }, select: { id: true, fullName: true, email: true, phoneNumber: true } }),
+        prisma.communityGroup.findMany({ where: { adminId: { in: userIds } }, select: { adminId: true, name: true } }),
+      ])
+    : [[], []];
+  const userById = new Map(users.map((user) => [user.id, user]));
+  const groupsByUser = new Map<string, string[]>();
+  for (const group of groups) groupsByUser.set(group.adminId, [...(groupsByUser.get(group.adminId) ?? []), group.name]);
+  res.json({
+    reviews: reviews.flatMap((review) => {
+      const user = userById.get(review.userId);
+      return user ? [{ ...review, fullName: user.fullName, email: user.email, phoneNumber: user.phoneNumber, groups: groupsByUser.get(user.id) ?? [] }] : [];
+    }),
+  });
+});
+
+paymentsRouter.patch('/custody/admin/identity-reviews/:userId', roleGuard(['ADMIN']), async (req, res) => {
+  const userId = objectId.parse(String(req.params.userId));
+  const body = z.object({ status: z.enum(['APPROVED', 'REJECTED']), note: z.string().trim().max(300).optional() }).parse(req.body);
+  res.json(await reviewCollectorIdentity(req.user!.id, userId, body.status, body.note));
+});
+
+paymentsRouter.post('/custody/tier/request', async (req, res) => {
   const { tier } = z.object({ tier: z.number().int().min(1).max(3) }).parse(req.body);
   res.json({ requestedTier: (await requestTierUpgrade(req.user!.id, tier)).requestedTier });
 });

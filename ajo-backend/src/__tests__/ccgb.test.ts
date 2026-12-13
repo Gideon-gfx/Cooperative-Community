@@ -1,22 +1,29 @@
 process.env.CCGB_PLATFORM_FEE_RATE = '0.05'; // the default is 0 (facilitator); tests exercise the fee path
 
 const mockPrisma = {
-  foodPool: { findUnique: jest.fn(), updateMany: jest.fn() },
+  foodPool: { findUnique: jest.fn(), findMany: jest.fn(), updateMany: jest.fn(), count: jest.fn() },
   foodPollVote: { groupBy: jest.fn() },
   ccgbProduct: { findMany: jest.fn(), findUniqueOrThrow: jest.fn() },
-  foodPurchaseOrder: { create: jest.fn() },
+  foodPurchaseOrder: { create: jest.fn(), updateMany: jest.fn() },
   foodPoolMember: { update: jest.fn() },
   groupMessage: { create: jest.fn() },
-  user: { findMany: jest.fn(), update: jest.fn() },
+  user: { findMany: jest.fn(), findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
   auditLog: { create: jest.fn() },
   commissionAccrual: { updateMany: jest.fn() },
+  $transaction: jest.fn(),
 };
+mockPrisma.$transaction.mockImplementation((callback: (tx: unknown) => Promise<unknown>) => callback({
+  foodPool: { updateMany: mockPrisma.foodPool.updateMany },
+  foodPurchaseOrder: { updateMany: mockPrisma.foodPurchaseOrder.updateMany },
+  user: { updateMany: mockPrisma.user.updateMany },
+}));
 
 jest.mock('../lib/prisma', () => ({ prisma: mockPrisma }));
 jest.mock('../lib/notify', () => ({ safeSms: jest.fn(), safeSmsAndEmail: jest.fn(), naira: (n: unknown) => `₦${n}` }));
 
 import { calculateTransportFee, haversineDistanceKm } from '../modules/ccgb/ccgb.logistics';
 import { dissolveFoodPool, lockAndProcessPool, pickWinner, sizeOrder, supplierPayable } from '../modules/ccgb/ccgb.service';
+import { acceptDeliveryJob, openDeliveryJobs, setTransportAvailability, updateTransportLocation } from '../modules/ccgb/ccgb.transport';
 
 beforeEach(() => jest.clearAllMocks());
 
@@ -91,6 +98,7 @@ describe('lockAndProcessPool', () => {
     const dLat = ((50 / 6371) * 180) / Math.PI; // hub is 50 km from supplier → ₦17,500 transport
     mockPrisma.foodPool.findUnique.mockResolvedValue({
       id: 'p1', groupId: 'g1', status: 'COLLECTING', totalFund: 50000, supplierDepositPct: 50, communityHubAddr: 'Community Hall',
+      communityHubLat: 6.5 + dLat, communityHubLng: 3.3,
       group: { currency: 'NGN', admin: { fullName: 'Baba', locationLat: 6.5 + dLat, locationLng: 3.3 } },
       members: Array.from({ length: 10 }, (_, i) => ({ user: { phoneNumber: `+23480000000${i}` } })),
     });
@@ -109,12 +117,75 @@ describe('lockAndProcessPool', () => {
 
     const res = await lockAndProcessPool('p1');
 
-    expect(res).toMatchObject({ winnerProductId: 'B', transportFee: 17500, platformFee: 2500, netFoodBudget: 30000, driverId: 'd1', units: 4, orderAmount: 28000, leftover: 2000 });
+    expect(res).toMatchObject({ winnerProductId: 'B', transportFee: 17500, platformFee: 2500, netFoodBudget: 30000, driverId: null, units: 4, orderAmount: 28000, leftover: 2000 });
     expect(mockPrisma.foodPool.updateMany).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: 'LOCKED', winningProductId: 'B', netFoodBudget: 30000, lockedUnitPrice: 7000, orderUnits: 4, orderKg: 200, leftoverAmt: 2000 }) }),
     );
     expect(mockPrisma.foodPurchaseOrder.create).toHaveBeenCalledWith({
       data: expect.objectContaining({ poolId: 'p1', productId: 'B', orderAmount: 28000, transportFee: 17500 }),
     });
+  });
+});
+
+describe('transporter job pings', () => {
+  const recent = new Date();
+  it('only shows open jobs within 50 km when the transporter is online with fresh GPS', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      transporterAvailable: true, transporterLat: 6.5, transporterLng: 3.3, transporterLocationUpdatedAt: recent,
+    });
+    mockPrisma.foodPool.findMany.mockResolvedValue([{
+      id: 'pool1', status: 'LOCKED', communityHubAddr: 'Hall', communityHubLat: 6.6, communityHubLng: 3.4,
+      transportFee: 7000, orderUnits: 10, orderKg: 50,
+      group: { name: 'Market Group', currency: 'NGN' },
+      winningProduct: { name: 'Rice', supplier: { businessName: 'Farm', locationLat: 6.51, locationLng: 3.31 } },
+    }]);
+
+    await expect(openDeliveryJobs('driver1')).resolves.toMatchObject([
+      { poolId: 'pool1', pickup: 'Farm', hub: 'Hall', distanceKm: expect.any(Number) },
+    ]);
+  });
+
+  it('requires an online driver with fresh GPS to accept, and atomically assigns the job', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({
+      transporterAvailable: true, transporterLat: 6.5, transporterLng: 3.3, transporterLocationUpdatedAt: recent,
+    });
+    mockPrisma.foodPool.count.mockResolvedValue(0);
+    mockPrisma.foodPool.findUnique.mockResolvedValue({
+      id: 'pool1', status: 'LOCKED', driverId: null, communityHubLat: 6.6, communityHubLng: 3.4, group: { name: 'Market Group', admin: {} },
+      winningProduct: { supplier: { locationLat: 6.51, locationLng: 3.31 } },
+    });
+    mockPrisma.foodPool.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.foodPurchaseOrder.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.user.updateMany.mockResolvedValue({ count: 1 });
+
+    await expect(acceptDeliveryJob('driver1', 'pool1')).resolves.toEqual({ accepted: true, poolId: 'pool1', status: 'DISPATCHED' });
+    expect(mockPrisma.foodPool.updateMany).toHaveBeenCalledWith({
+      where: { id: 'pool1', status: 'LOCKED', driverId: null }, data: { driverId: 'driver1', status: 'DISPATCHED' },
+    });
+    expect(mockPrisma.user.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: 'driver1', transporterAvailable: true }),
+      data: { transporterAvailable: false },
+    }));
+  });
+
+  it('clears shared coordinates when going offline without an active delivery', async () => {
+    mockPrisma.foodPool.count.mockResolvedValue(0);
+    mockPrisma.user.update.mockResolvedValue({});
+    mockPrisma.user.findUnique.mockResolvedValue({
+      transporterAvailable: false, transporterLat: null, transporterLng: null, transporterLocationUpdatedAt: null,
+    });
+
+    await setTransportAvailability('driver1', false);
+
+    expect(mockPrisma.user.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: { transporterAvailable: false, transporterLat: null, transporterLng: null, transporterLocationUpdatedAt: null },
+    }));
+  });
+
+  it('does not accept GPS updates while offline and without an active delivery', async () => {
+    mockPrisma.user.findUnique.mockResolvedValue({ transporterAvailable: false });
+    mockPrisma.foodPool.count.mockResolvedValue(0);
+
+    await expect(updateTransportLocation('driver1', { latitude: 6.5, longitude: 3.3 })).rejects.toThrow('Go online');
   });
 });

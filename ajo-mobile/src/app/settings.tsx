@@ -94,7 +94,7 @@ export default function Settings() {
     }
   };
 
-  const needsLocation = user?.role === 'COLLECTOR' || user?.role === 'TRANSPORTER';
+  const needsLocation = user?.role === 'COLLECTOR';
   const toggle = (target: Exclude<Section, null>) => setSection((active) => active === target ? null : target);
   const accordion = (target: Exclude<Section, null>, title: string, icon: React.ComponentProps<typeof Ionicons>['name'], summary?: string) => {
     const expanded = section === target;
@@ -142,7 +142,7 @@ export default function Settings() {
           {needsLocation && (
             <View style={{ gap: 8 }}>
               <Text style={s.h3}>Location</Text>
-              <Text style={s.muted}>{user?.role === 'COLLECTOR' ? 'Used as the food collection hub.' : 'Used to find nearby delivery jobs.'}</Text>
+              <Text style={s.muted}>Used as the food collection hub.</Text>
               <Button title="Use my current location" variant="outline" onPress={saveLocation} />
             </View>
           )}

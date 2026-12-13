@@ -357,6 +357,43 @@ authRouter.get('/profile', authenticate, async (req, res) => {
   res.json({ user: publicUser(user), trust: await getTrustNative(user.id), collector: user.role === 'COLLECTOR' ? await getCollectorStatsNative(user.id) : null });
 });
 
+authRouter.get('/admin/collectors/pending', authenticate, roleGuard(['ADMIN']), async (_req, res) => {
+  const collectors = await prisma.user.findMany({
+    where: { role: 'COLLECTOR', collectorApproved: false },
+    orderBy: { createdAt: 'asc' },
+    take: 100,
+    select: { id: true, fullName: true, email: true, phoneNumber: true, createdAt: true },
+  });
+  res.json({ collectors });
+});
+
+authRouter.get('/admin/users', authenticate, roleGuard(['ADMIN']), async (req, res) => {
+  const { q, skip } = z.object({
+    q: z.string().trim().max(80).optional(),
+    skip: z.coerce.number().int().min(0).max(1_000_000).default(0),
+  }).parse(req.query);
+  const where = q
+    ? {
+        OR: [
+          { fullName: { contains: q, mode: 'insensitive' as const } },
+          { email: { contains: q, mode: 'insensitive' as const } },
+          { phoneNumber: { contains: q } },
+        ],
+      }
+    : {};
+  const [users, total] = await Promise.all([
+    prisma.user.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      skip,
+      take: 50,
+      select: { id: true, fullName: true, email: true, phoneNumber: true, role: true, createdAt: true },
+    }),
+    prisma.user.count({ where }),
+  ]);
+  res.json({ users, total });
+});
+
 authRouter.patch('/admin/collectors/:id/approve', authenticate, roleGuard(['ADMIN']), async (req, res) => {
   const user = await prisma.user.update({ where: { id: String(req.params.id) }, data: { collectorApproved: true } });
   await audit(req.user!.id, 'COLLECTOR_APPROVED', 'User', user.id);

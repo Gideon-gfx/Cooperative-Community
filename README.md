@@ -19,9 +19,11 @@ npm run dev            # API on :4000
 
 cd ajo-mobile && npm run web                  # full app in a browser on :8082
 ```
-The public website's **Log in** button opens the shared mobile/web app. For local browser development,
-run `npm run web` from `ajo-mobile`; the web client connects to the API on port 4000. `npm run build`
-from `ajo-backend` builds the public site and exports the full Expo app to `/app`.
+The public website's **Log in** button opens the shared mobile/web app. The mobile/web app uses the hosted
+API (`https://theccajo.com/api`) by default, including local browser development. To target a local backend,
+set `EXPO_PUBLIC_API_URL` in `ajo-mobile/.env` (for example, `http://localhost:4000/api` in a browser).
+Run `npm run web` from `ajo-mobile` to serve the app locally. `npm run build` from `ajo-backend` builds
+the public site and exports the full Expo app to `/app`.
 SMS delivery for notifications and account recovery requires `TERMII_API_KEY`. Account creation does not send a phone verification code.
 Email delivery uses configured SMTP (`SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`, `MAIL_FROM`) or Resend (`RESEND_API_KEY`, `MAIL_FROM`). Welcome, password-reset, and transactional emails use the ÀJỌ branded template.
 
@@ -35,8 +37,8 @@ Add `--send` to deliver. Successful deliveries are marked so future runs skip th
 The iOS app uses bundle ID `com.cooperativecommunity.ajo`. Push notifications are opt-in from **Settings** and cover
 due and missed contributions, payout confirmations, payouts ready to record, and member payments awaiting verification.
 The backend stores each signed-in device's Expo push token and removes tokens reported as unregistered by Expo.
-Production mobile builds use `https://theccajo.com/api`; local development uses the Expo host and port 4000 unless
-`EXPO_PUBLIC_API_URL` is set. Production web exports use the configured API URL (or their own origin if none is set).
+The mobile app uses `https://theccajo.com/api` by default; local development can target another API by setting
+`EXPO_PUBLIC_API_URL`. Production web exports use the configured API URL (or their own origin if none is set).
 The EAS `preview` profile explicitly uses the hosted API, so preview builds can test against the live
 Hostinger-hosted backend before production. Local development overrides do not change that profile.
 

@@ -6,6 +6,7 @@ const navLinks = [
   { label: 'What you can do', href: '#services' },
   { label: 'How it works', href: '#how-it-works' },
   { label: 'Trust & transparency', href: '#trust' },
+  { label: 'Community', href: '#community-carousel' },
 ];
 
 export default function SiteHeader({ homePath = '' }: { homePath?: string }) {

@@ -34,6 +34,16 @@
       "expo-router",
       "expo-notifications",
       [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "ÀJỌ uses your location while the delivery centre is open to find nearby pickups and during active deliveries.",
+          "locationAlwaysAndWhenInUsePermission": "ÀJỌ shares your location in the background while finding pickups or completing an active delivery.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      [
         "expo-image-picker",
         {
           "photosPermission": "ÀJỌ needs your photos to upload proof of payment."

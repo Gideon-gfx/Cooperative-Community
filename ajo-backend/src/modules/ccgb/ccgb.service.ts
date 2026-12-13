@@ -7,7 +7,8 @@ import { round2 } from '../../lib/money';
 import { audit } from '../../lib/audit';
 import { addEntry } from '../../services/ledger.service';
 import { earnCommission, voidPendingCommission } from '../payments/commission.service';
-import { calculateTransportFee, findNearestActiveTransporter } from './ccgb.logistics';
+import { calculateTransportFee } from './ccgb.logistics';
+import { clearTransportLocationIfOffline, pingNearbyTransporters } from './ccgb.transport';
 
 /** Below this share of the ordered weight, a delivery is treated as short and the supplier balance is reduced. */
 export const SHORTFALL_TOLERANCE = 0.98;
@@ -137,14 +138,11 @@ export async function lockAndProcessPool(poolId: string) {
   if (!winner) throw new HttpError(400, 'No votes have been cast yet');
   const product = await prisma.ccgbProduct.findUniqueOrThrow({ where: { id: winner.productId }, include: { supplier: { include: { user: true } } } });
 
-  // The hub's coordinates are taken from the collector's saved location.
-  const hub = pool.group.admin;
-  const driver = hub.locationLat != null && hub.locationLng != null ? await findNearestActiveTransporter(hub.locationLat, hub.locationLng, prisma) : null;
+  const hub = { locationLat: pool.communityHubLat, locationLng: pool.communityHubLng };
   const { locationLat: sLat, locationLng: sLng } = product.supplier;
-  const transportFee =
-    sLat != null && sLng != null && hub.locationLat != null && hub.locationLng != null
-      ? calculateTransportFee(sLat, sLng, hub.locationLat, hub.locationLng)
-      : config.transportBaseFee;
+  if (sLat == null || sLng == null) throw new HttpError(409, 'The supplier must save an exact pickup location before this pool can be locked');
+  if (hub.locationLat == null || hub.locationLng == null) throw new HttpError(409, 'The collector must save the food collection point GPS location before this pool can be locked');
+  const transportFee = calculateTransportFee(sLat, sLng, hub.locationLat, hub.locationLng);
 
   const totalFund = pool.totalFund;
   const platformFee = round2(totalFund * config.ccgbPlatformFeeRate);
@@ -156,25 +154,21 @@ export async function lockAndProcessPool(poolId: string) {
   const locked = await prisma.foodPool.updateMany({
     where: { id: poolId, status: 'COLLECTING' },
     data: {
-      winningProductId: product.id, driverId: driver?.id ?? null, transportFee, platformFee, netFoodBudget, status: 'LOCKED',
+      winningProductId: product.id, driverId: null, transportFee, platformFee, netFoodBudget, status: 'LOCKED',
       lockedUnitPrice: product.unitPrice, orderUnits: order.units, orderKg: order.orderKg, leftoverAmt: order.leftover,
     },
   });
   if (locked.count === 0) throw new HttpError(409, 'Pool was locked by another process');
 
   await prisma.foodPurchaseOrder.create({
-    data: { poolId, supplierId: product.supplierId, productId: product.id, orderAmount: order.orderAmount, transportFee, driverId: driver?.id ?? null },
+    data: { poolId, supplierId: product.supplierId, productId: product.id, orderAmount: order.orderAmount, transportFee },
   });
   await audit(null, 'FOOD_POOL_LOCKED', 'FoodPool', poolId, { winner: product.id, units: order.units });
-
   const cur = pool.group.currency;
+  await pingNearbyTransporters({ poolId, pickup: product.supplier.businessName, pickupLat: sLat, pickupLng: sLng, fee: transportFee, currency: cur });
   const deposit = round2(order.orderAmount * (pool.supplierDepositPct / 100));
   const supplierMessage = `New bulk order: ${order.units} × ${product.name} at ${naira(product.unitPrice, cur)} (locked price), total ${naira(order.orderAmount, cur)}. Collector ${pool.group.admin.fullName} will pay a deposit of ${naira(deposit, cur)}, the rest after delivery is checked.`;
   await safeSmsAndEmail(product.supplier.user.phoneNumber, product.supplier.user.email, 'ÀJỌ bulk food order', supplierMessage);
-  if (driver) {
-    const message = `New ÀJỌ delivery job. Pickup from ${product.supplier.businessName}. Deliver to ${pool.communityHubAddr ?? 'the community hub'}. Fee: ${naira(transportFee, cur)}, paid by the collector after delivery. Take a photo as proof.`;
-    await safeSmsAndEmail(driver.phoneNumber, driver.email, 'ÀJỌ delivery job assigned', message);
-  }
   for (const m of pool.members) {
     const message = `Your food pool is locked! ${product.name} won the vote. Collection point: ${pool.communityHubAddr ?? 'to be announced'}. Pick a collection time in the app.`;
     await safeSmsAndEmail(m.user.phoneNumber, m.user.email, 'ÀJỌ food pool order locked', message);
@@ -186,7 +180,7 @@ export async function lockAndProcessPool(poolId: string) {
       content: `🔒 Food pool locked. Winner: ${product.name} (${winner.votes} votes) from ${product.supplier.businessName}. Price locked at ${naira(product.unitPrice, cur)} per unit. Order: ${order.units} units (${order.orderKg} kg) for ${naira(order.orderAmount, cur)}. Transport ${naira(transportFee, cur)}. Left over: ${naira(order.leftover, cur)} (shared back to members). Collection point: ${pool.communityHubAddr ?? 'TBA'}.`,
     },
   });
-  return { winnerProductId: product.id, transportFee, platformFee, netFoodBudget, driverId: driver?.id ?? null, ...order };
+  return { winnerProductId: product.id, transportFee, platformFee, netFoodBudget, driverId: null, ...order };
 }
 
 // ── DELIVERY / PAYMENTS ──────────────────────────────────────────
@@ -232,6 +226,7 @@ export async function confirmDelivery(driverId: string, poolId: string, input: {
     await safeSmsAndEmail(m.user.phoneNumber, m.user.email, 'ÀJỌ food order delivered', message);
   }
   await audit(driverId, 'FOOD_DELIVERED', 'FoodPool', poolId, { receivedKg: input.receivedKg ?? null, short });
+  await clearTransportLocationIfOffline(driverId);
   return { status: 'DELIVERED' as const, short, supplierPayable: supplierPayable(pool.netFoodBudget, pool.orderKg ?? 0, input.receivedKg ?? null), cur };
 }
 

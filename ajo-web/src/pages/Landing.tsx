@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import SiteHeader from '../components/SiteHeader';
 import SiteFooter from '../components/SiteFooter';
+import CommunityCarousel from '../components/CommunityCarousel';
 import ScrollReveal from '../components/ScrollReveal';
 
 const appStoreUrl = 'https://apps.apple.com/search?term=Ajo%20Community';
@@ -58,6 +59,7 @@ const steps = [
 
 const communityTools = [
   {
+    id: 'feature-savings',
     icon: HandCoins,
     category: 'OWÓ · GROUP SAVINGS',
     title: 'Make a savings rotation easier to follow.',
@@ -67,6 +69,7 @@ const communityTools = [
     className: 'bg-primary-light text-primary',
   },
   {
+    id: 'feature-food-pools',
     icon: ShoppingBasket,
     category: 'OÚNJẸ · FOOD POOLS',
     title: 'Plan food purchases with your group.',
@@ -76,6 +79,7 @@ const communityTools = [
     className: 'bg-accent-light text-cocoa',
   },
   {
+    id: 'feature-community-support',
     icon: HeartHandshake,
     category: 'ÌTÌLẸ́YÌN · COMMUNITY SUPPORT',
     title: 'Bring a community contribution together.',
@@ -85,6 +89,7 @@ const communityTools = [
     className: 'bg-[#FBE3EA] text-zobo',
   },
   {
+    id: 'feature-apprenticeship',
     icon: BookOpenCheck,
     category: 'ÌGBÀ · APPRENTICESHIP',
     title: 'Put an apprenticeship agreement in writing.',
@@ -328,9 +333,9 @@ export default function Landing() {
                 </p>
               </div>
               <div className="mt-12 grid gap-5 md:grid-cols-2">
-                {communityTools.map(({ icon: Icon, category, title, description, note, className }) => (
+                {communityTools.map(({ id, icon: Icon, category, title, description, note, className }) => (
                   <ScrollReveal key={category} className="h-full">
-                    <article className="h-full rounded-3xl border border-[#E8D5C0] bg-card p-7 sm:p-9">
+                    <article id={id} className="h-full scroll-mt-24 rounded-3xl border border-[#E8D5C0] bg-card p-7 sm:p-9">
                       <span className={`flex h-14 w-14 items-center justify-center rounded-2xl ${className}`}>
                         <Icon size={27} aria-hidden="true" />
                       </span>
@@ -485,6 +490,7 @@ export default function Landing() {
           </div>
         </ScrollReveal>
         </section>
+        <CommunityCarousel />
       </main>
 
       <SiteFooter />

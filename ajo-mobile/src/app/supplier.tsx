@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { Text, View } from 'react-native';
+import * as Location from 'expo-location';
 import { Alert } from '../components/feedback';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { api, errMsg, money } from '../api/client';
 import { Button, Card, Loading, Screen, StatusBadge, s } from '../components/ui';
 import { Chips, Field, SectionTitle } from '../components/widgets';
 
-interface Supplier { id: string; businessName: string; supplierType: string; isAdminApproved: boolean; ratingAvg: number; ratingCount: number; products: { id: string; name: string; category: string; unitPrice: number; kgWeightPerUnit: number; isAvailable: boolean }[] }
+interface Supplier { id: string; businessName: string; supplierType: string; isAdminApproved: boolean; ratingAvg: number; ratingCount: number; locationLat: number | null; locationLng: number | null; products: { id: string; name: string; category: string; unitPrice: number; kgWeightPerUnit: number; isAvailable: boolean }[] }
 
 export default function SupplierScreen() {
   const qc = useQueryClient();
@@ -17,8 +18,27 @@ export default function SupplierScreen() {
   const [pCat, setPCat] = useState('');
   const [pPrice, setPPrice] = useState('');
   const [pKg, setPKg] = useState('');
+  const [locationBusy, setLocationBusy] = useState(false);
   const refresh = () => qc.invalidateQueries({ queryKey: ['supplier-me'] });
   const run = async (fn: () => Promise<unknown>) => { try { await fn(); refresh(); } catch (e) { Alert.alert('Error', errMsg(e)); } };
+  const savePickupLocation = async () => {
+    setLocationBusy(true);
+    try {
+      const permission = await Location.requestForegroundPermissionsAsync();
+      if (!permission.granted) {
+        Alert.alert('Location needed', 'Allow location access so transporters can find your exact pickup point.');
+        return;
+      }
+      const position = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
+      await api.patch('/ccgb/suppliers/me/location', { latitude: position.coords.latitude, longitude: position.coords.longitude });
+      await refresh();
+      Alert.alert('Pickup location saved', 'Transporters will use this GPS point for delivery directions.');
+    } catch (e) {
+      Alert.alert('Could not save pickup location', errMsg(e));
+    } finally {
+      setLocationBusy(false);
+    }
+  };
   if (me.isLoading) return <Loading />;
   const sup = me.data;
 
@@ -40,6 +60,11 @@ export default function SupplierScreen() {
       <Card>
         <View style={s.row}><Text style={s.h2}>{sup.businessName}</Text><StatusBadge status={sup.isAdminApproved ? 'VERIFIED' : 'PENDING'} /></View>
         <Text style={s.muted}>{sup.ratingCount > 0 ? `★ ${sup.ratingAvg} from ${sup.ratingCount} rating(s)` : 'No ratings yet'}{sup.isAdminApproved ? '' : ' · waiting for admin approval'}</Text>
+      </Card>
+      <Card style={{ gap: 8 }}>
+        <Text style={s.h3}>Delivery pickup location</Text>
+        <Text style={s.muted}>{sup.locationLat != null && sup.locationLng != null ? `Saved: ${sup.locationLat.toFixed(5)}, ${sup.locationLng.toFixed(5)}` : 'Set your exact business pickup point before a food-pool order is locked.'}</Text>
+        <Button title="📍 Save current GPS as pickup" variant="outline" loading={locationBusy} onPress={savePickupLocation} />
       </Card>
       {sup.isAdminApproved && (
         <Card style={{ gap: 10 }}>

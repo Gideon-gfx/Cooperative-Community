@@ -1,8 +1,9 @@
 import { CycleFrequency, PaymentMethod } from '@prisma/client';
+import ExcelJS from 'exceljs';
 import crypto from 'crypto';
 import { prisma } from '../../lib/prisma';
 import { HttpError } from '../../lib/errors';
-import { assertGroupAdmin } from '../../lib/access';
+import { assertGroupAdmin, assertGroupMember } from '../../lib/access';
 import { naira, safeSmsAndEmail } from '../../lib/notify';
 import { safePush } from '../../services/push.service';
 import { round2 } from '../../lib/money';
@@ -189,6 +190,7 @@ export async function recordPayment(actor: { id: string; role: string }, input: 
   if (!(amount > 0) || amount > remaining + 0.001) throw new HttpError(400, `Amount must be between 0 and ${remaining}`);
 
   const autoVerify = isCollector && forSomeoneElse;
+  const verifiedAt = autoVerify ? new Date() : undefined;
   const payment = await prisma.contributionPayment.create({
     data: {
       contributionId: contribution.id,
@@ -198,7 +200,7 @@ export async function recordPayment(actor: { id: string; role: string }, input: 
       proofUrl: input.proofUrl,
       reference: input.coverShortfall ? 'COVERED_BY_COLLECTOR' : input.reference,
       recordedById: actor.id,
-      ...(autoVerify ? { status: 'VERIFIED', verifiedById: actor.id, verifiedAt: new Date() } : {}),
+      ...(autoVerify ? { status: 'VERIFIED', verifiedById: actor.id, verifiedAt } : {}),
     },
   });
   await audit(actor.id, autoVerify ? 'PAYMENT_RECORDED_VERIFIED' : 'PAYMENT_RECORDED', 'ContributionPayment', payment.id, { amount, contributor: contribution.contributorId });
@@ -280,10 +282,14 @@ export async function recordPaystackAjoPayment(reference: string): Promise<'RECO
   }
 
   const contribution = await loadContribution(payment.contributionId);
+  const verifiedAt = new Date();
+  const providerPaidAt = typeof live.paid_at === 'string' ? new Date(live.paid_at) : null;
+  // Use Paystack's paid_at when available so the ledger reflects success time, not webhook processing time.
+  const paymentTime = providerPaidAt && !Number.isNaN(providerPaidAt.getTime()) ? providerPaidAt : verifiedAt;
   const claimed = await prisma.$transaction(async (db) => {
     const result = await db.contributionPayment.updateMany({
       where: { id: payment.id, status: 'PENDING' },
-      data: { status: 'VERIFIED', verifiedAt: new Date() },
+      data: { status: 'VERIFIED', verifiedAt: paymentTime },
     });
     if (result.count === 0) return false;
     await db.ledgerEntry.create({
@@ -350,7 +356,8 @@ export async function verifyContribution(verifier: { id: string; role: string },
   if (pending.length === 0) throw new HttpError(400, 'There is no pending payment to verify');
 
   for (const p of pending) {
-    await prisma.contributionPayment.update({ where: { id: p.id }, data: { status: 'VERIFIED', verifiedById: verifier.id, verifiedAt: new Date() } });
+    const verifiedAt = new Date();
+    await prisma.contributionPayment.update({ where: { id: p.id }, data: { status: 'VERIFIED', verifiedById: verifier.id, verifiedAt, paidAt: verifiedAt } });
     await addEntry({ ajoPoolId: c.ajoPoolId }, 'IN', 'CONTRIBUTION', p.amount, verifier.id, `${c.contributor.fullName} · ${p.method.toLowerCase()}`, p.id);
   }
   await audit(verifier.id, 'PAYMENTS_VERIFIED', 'AjoContribution', c.id, { count: pending.length });
@@ -505,11 +512,57 @@ export async function flagDefaulter(scheduleId: string) {
 // ── TRANSPARENCY HELPERS ─────────────────────────────────────────
 
 export async function poolLedger(poolId: string) {
-  const [ledger, outstanding] = await Promise.all([
+  const [ledger, outstanding, contributions] = await Promise.all([
     getLedger({ ajoPoolId: poolId }),
     prisma.ajoContribution.findMany({ where: { ajoPoolId: poolId, status: { not: 'VERIFIED' } }, select: { amount: true, paidAmount: true } }),
+    prisma.ajoContribution.findMany({ where: { ajoPoolId: poolId }, distinct: ['contributorId'], select: { contributorId: true } }),
   ]);
-  return { ...ledger, stillExpected: round2(outstanding.reduce((s, c) => s + (c.amount - c.paidAmount), 0)) };
+  const entries = await describeAjoLedgerEntries(poolId, ledger.entries);
+  const contributors = contributions.length
+    ? await prisma.user.findMany({ where: { id: { in: contributions.map((c) => c.contributorId) } }, select: { fullName: true } })
+    : [];
+  const memberNames = contributors.map((contributor) => contributor.fullName).sort((a, b) => a.localeCompare(b));
+  return { ...ledger, entries, memberNames, stillExpected: round2(outstanding.reduce((s, c) => s + (c.amount - c.paidAmount), 0)) };
+}
+
+async function describeAjoLedgerEntries(
+  poolId: string,
+  entries: Awaited<ReturnType<typeof getLedger>>['entries'],
+) {
+  const paymentIds = [...new Set(entries.filter((e) => e.type === 'CONTRIBUTION' && e.refId).map((e) => e.refId!))];
+  const scheduleIds = [...new Set(entries.filter((e) => e.type === 'PAYOUT' || e.type === 'COLLECTOR_FEE' || e.type === 'EXPENSE').map((e) => e.refId).filter((ref): ref is string => !!ref))];
+  const [payments, schedules] = await Promise.all([
+    paymentIds.length
+      ? prisma.contributionPayment.findMany({
+        where: { ajoPoolId: poolId, id: { in: paymentIds } },
+        include: { contribution: { include: { contributor: { select: { fullName: true } } } } },
+      })
+      : [],
+    scheduleIds.length
+      ? prisma.ajoRotationSchedule.findMany({
+        where: { ajoPoolId: poolId, id: { in: scheduleIds } },
+        select: { id: true, payoutRef: true, recipient: { select: { fullName: true } } },
+      })
+      : [],
+  ]);
+  const paymentById = new Map(payments.map((payment) => [payment.id, payment]));
+  const scheduleById = new Map(schedules.map((schedule) => [schedule.id, schedule]));
+
+  return entries.map((entry) => {
+    const payment = entry.refId ? paymentById.get(entry.refId) : undefined;
+    const schedule = entry.refId ? scheduleById.get(entry.refId) : undefined;
+    const account = payment?.contribution.contributor.fullName
+      ?? schedule?.recipient.fullName
+      ?? entry.note?.split(' · ')[0]
+      ?? '';
+    return {
+      ...entry,
+      account,
+      voucherType: payment?.method ?? 'Journal Entry',
+      referenceNumber: payment?.reference ?? schedule?.payoutRef ?? (payment ? payment.id : entry.refId ?? ''),
+      postingDate: payment?.verifiedAt ?? entry.createdAt,
+    };
+  });
 }
 
 export async function addManualEntry(collectorId: string, poolId: string, input: { type: 'FINE_COLLECTED' | 'EXPENSE' | 'ADJUSTMENT'; direction: 'IN' | 'OUT'; amount: number; note: string }) {
@@ -562,6 +615,51 @@ export async function exportPoolCsv(collectorId: string, poolId: string): Promis
     ['PAYOUTS'], ['Cycle', 'Recipient', 'Date', 'Status', 'Net payout', 'Collector fee', 'Method', 'Reference', 'Recipient confirmed'],
     ...schedules.map((s) => [s.payoutOrder, s.recipient.fullName, s.payoutDate.toISOString(), s.status, s.netPayout, s.collectorFee, s.payoutMethod, s.payoutRef, s.recipientConfirmedAt?.toISOString()]),
   ]);
+}
+
+export async function exportPoolXlsx(collectorId: string, poolId: string): Promise<Buffer> {
+  const pool = await prisma.ajoPool.findUnique({ where: { id: poolId }, include: { group: true } });
+  if (!pool) throw new HttpError(404, 'Pool not found');
+  await assertGroupMember(pool.groupId, collectorId);
+
+  const entries = await prisma.ledgerEntry.findMany({ where: { ajoPoolId: poolId }, orderBy: { createdAt: 'asc' } });
+  const rows = await describeAjoLedgerEntries(poolId, entries);
+  rows.sort((a, b) => a.postingDate.getTime() - b.postingDate.getTime());
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Ledger', { views: [{ state: 'frozen', ySplit: 1 }] });
+  sheet.columns = [
+    { header: 'Posting Date / Time', key: 'postingDate', width: 23 },
+    { header: 'Account', key: 'account', width: 30 },
+    { header: 'Inflow', key: 'inflow', width: 18 },
+    { header: 'Outflow', key: 'outflow', width: 18 },
+    { header: `Balance (${pool.group.currency})`, key: 'balance', width: 20 },
+    { header: 'Voucher Type', key: 'voucherType', width: 20 },
+    { header: 'Reference number', key: 'referenceNumber', width: 34 },
+  ];
+  sheet.getRow(1).font = { bold: true };
+  sheet.getRow(1).fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF2F2F2' } };
+  sheet.autoFilter = { from: 'A1', to: 'G1' };
+
+  let balance = 0;
+  let totalIn = 0;
+  let totalOut = 0;
+  for (const entry of rows) {
+    const inflow = entry.direction === 'IN' ? entry.amount : null;
+    const outflow = entry.direction === 'OUT' ? entry.amount : null;
+    totalIn += inflow ?? 0;
+    totalOut += outflow ?? 0;
+    balance += (inflow ?? 0) - (outflow ?? 0);
+    sheet.addRow([entry.postingDate, entry.account, inflow, outflow, balance, entry.voucherType, entry.referenceNumber]);
+  }
+  const totalRow = sheet.addRow(['Total', '', totalIn, totalOut, null, '', '']);
+  totalRow.font = { bold: true };
+  const closingRow = sheet.addRow(['Closing (Opening + Total)', '', null, null, balance, '', '']);
+  closingRow.font = { bold: true };
+  for (const col of ['C', 'D', 'E']) {
+    sheet.getColumn(col).numFmt = '#,##0.00;[Red]-#,##0.00';
+  }
+  sheet.getColumn('A').numFmt = 'dd-mm-yyyy hh:mm:ss';
+  return Buffer.from(await workbook.xlsx.writeBuffer());
 }
 
 // ── TURN SWAPS ───────────────────────────────────────────────────
@@ -642,18 +740,22 @@ export async function deleteAjoPool(user: { id: string; role: string }, poolId: 
     throw new HttpError(403, 'Only the pool collector can delete this pool');
   }
 
-  const [activePayments, paidContributions, completedSchedules, ledgerCount] = await Promise.all([
-    prisma.contributionPayment.count({ where: { ajoPoolId: poolId, status: { in: ['PENDING', 'VERIFIED'] } } }),
-    prisma.ajoContribution.count({ where: { ajoPoolId: poolId, OR: [{ paidAmount: { gt: 0 } }, { status: 'VERIFIED' }, { coveredByCollector: true }] } }),
-    prisma.ajoRotationSchedule.count({ where: { ajoPoolId: poolId, status: { in: ['READY', 'COMPLETED'] } } }),
-    prisma.ledgerEntry.count({ where: { ajoPoolId: poolId } }),
-  ]);
+  const recipients = await prisma.$transaction(async (tx) => {
+    const [paymentAttempts, paidContributions, completedSchedules, ledgerCount] = await Promise.all([
+      tx.contributionPayment.count({ where: { ajoPoolId: poolId } }),
+      tx.ajoContribution.count({ where: { ajoPoolId: poolId, OR: [{ paidAmount: { gt: 0 } }, { status: 'VERIFIED' }, { coveredByCollector: true }] } }),
+      tx.ajoRotationSchedule.count({ where: { ajoPoolId: poolId, status: { in: ['READY', 'COMPLETED'] } } }),
+      tx.ledgerEntry.count({ where: { ajoPoolId: poolId } }),
+    ]);
 
-  if (activePayments > 0 || paidContributions > 0 || completedSchedules > 0 || ledgerCount > 0) {
-    throw new HttpError(400, 'Cannot delete pool after payments have started.');
-  }
+    if (paymentAttempts > 0 || paidContributions > 0 || completedSchedules > 0 || ledgerCount > 0) {
+      throw new HttpError(400, 'Cannot delete pool after payments have started.');
+    }
 
-  await prisma.$transaction(async (tx) => {
+    const poolMembers = await tx.ajoRotationSchedule.findMany({
+      where: { ajoPoolId: poolId },
+      select: { recipient: { select: { id: true, phoneNumber: true, email: true } } },
+    });
     await tx.contributionPayment.deleteMany({ where: { ajoPoolId: poolId } });
     await tx.ajoContribution.deleteMany({ where: { ajoPoolId: poolId } });
     await tx.ajoRotationSchedule.deleteMany({ where: { ajoPoolId: poolId } });
@@ -663,9 +765,23 @@ export async function deleteAjoPool(user: { id: string; role: string }, poolId: 
     await tx.fundsAttestation.deleteMany({ where: { ajoPoolId: poolId } });
     await tx.dispute.deleteMany({ where: { ajoPoolId: poolId } });
     await tx.ajoPool.delete({ where: { id: poolId } });
+    await tx.groupMessage.create({
+      data: { groupId: pool.groupId, messageType: 'SYSTEM', content: `Àjọ pool "${pool.title}" was cancelled before payments began.` },
+    });
+    const uniqueRecipients = new Map<string, (typeof poolMembers)[number]['recipient']>();
+    for (const { recipient } of poolMembers) uniqueRecipients.set(recipient.id, recipient);
+    return [...uniqueRecipients.values()];
   });
 
   await audit(user.id, 'AJO_POOL_DELETED', 'AjoPool', poolId, { title: pool.title, groupId: pool.groupId });
+  for (const recipient of recipients) {
+    await safeSmsAndEmail(
+      recipient.phoneNumber,
+      recipient.email,
+      'ÀJỌ pool cancelled',
+      `The ÀJỌ pool "${pool.title}" was cancelled before payments began. Please do not send any payments for this pool.`,
+    );
+  }
   return { deleted: true, id: poolId };
 }
 
