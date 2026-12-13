@@ -1,5 +1,5 @@
 // Creates or updates demo accounts for MEMBER, COLLECTOR, and TRANSPORTER roles.
-// Safe to run multiple times. Run: npm run seed:demo
+// Remote databases require the explicit --confirm-production flag.
 import 'dotenv/config';
 import { UserRole } from '@prisma/client';
 import { closeMongoConnection } from '../src/lib/mongodb';
@@ -45,6 +45,11 @@ const DEMO_ACCOUNTS: DemoAccount[] = [
   },
 ];
 
+function isLocalDatabase(uri: string): boolean {
+  const hostname = new URL(uri).hostname.toLowerCase();
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1';
+}
+
 async function upsertDemoAccount(account: DemoAccount): Promise<void> {
   const passwordHash = await hashPassword(account.password);
   const pinHash = hashPin(account.pin);
@@ -64,7 +69,7 @@ async function upsertDemoAccount(account: DemoAccount): Promise<void> {
       pinFailedCount: 0,
       pinLockedUntil: null,
     });
-    console.log(`[updated] ${account.role.padEnd(11)} | email: ${account.email} | password: ${account.password} | phone: ${account.phoneNumber} | PIN: ${account.pin}`);
+    console.log(`[updated] ${account.role.padEnd(11)} | ${account.email}`);
     return;
   }
 
@@ -83,10 +88,15 @@ async function upsertDemoAccount(account: DemoAccount): Promise<void> {
     collectorApproved: account.collectorApproved ?? false,
   });
 
-  console.log(`[created] ${account.role.padEnd(11)} | email: ${account.email} | password: ${account.password} | phone: ${account.phoneNumber} | PIN: ${account.pin}`);
+  console.log(`[created] ${account.role.padEnd(11)} | ${account.email}`);
 }
 
 (async () => {
+  const databaseUrl = process.env.DATABASE_URL;
+  if (!databaseUrl) throw new Error('DATABASE_URL is required');
+  if (!isLocalDatabase(databaseUrl) && !process.argv.includes('--confirm-production')) {
+    throw new Error('Refusing to overwrite demo credentials in a remote database without --confirm-production');
+  }
   await ensureEmailUniqueIndex();
   console.log('Seeding CC-ÀJỌ demo accounts...\n');
   for (const account of DEMO_ACCOUNTS) {

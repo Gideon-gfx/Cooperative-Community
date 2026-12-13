@@ -8,6 +8,7 @@ import { COUNTRIES, normalizePhone } from '../../lib/phone';
 import { getCollectorStats, getTrust } from '../../services/trust.service';
 import { assertGroupActive, assertGroupAdmin, assertGroupMember } from '../../lib/access';
 import { authenticate, roleGuard } from '../../middleware/auth.middleware';
+import { safeEmail } from '../../lib/notify';
 
 export const groupsRouter = Router();
 groupsRouter.use(authenticate);
@@ -456,6 +457,25 @@ groupsRouter.post('/:id/messages', async (req, res) => {
     include: { sender: { select: { id: true, fullName: true } } },
   });
   const members = await prisma.groupMember.findMany({ where: { groupId }, select: { userId: true, joinedAt: true } });
+  try {
+    const [group, recipients] = await Promise.all([
+      prisma.communityGroup.findUnique({ where: { id: groupId }, select: { name: true } }),
+      prisma.groupMember.findMany({
+        where: { groupId, userId: { not: req.user!.id }, joinedAt: { lte: message.createdAt } },
+        include: { user: { select: { email: true } } },
+      }),
+    ]);
+    const text = body.audioUrl
+      ? `Voice message${body.content ? `: ${body.content}` : ''}\n${body.audioUrl}`
+      : body.content ?? '';
+    const subject = `New message in ${group?.name ?? 'your ÀJỌ group'}`;
+    const senderName = message.sender?.fullName ?? 'ÀJỌ member';
+    await Promise.all(recipients.map(({ user }) =>
+      safeEmail(user.email, subject, `New message from ${senderName}:\n\n${text}\n\nOpen ÀJỌ to reply.`),
+    ));
+  } catch (error) {
+    console.error('[groups] message email notification failed:', error instanceof Error ? error.message : error);
+  }
   res.status(201).json({ message: (await hydrateMessages([message], req.user!.id, members, membership.joinedAt))[0] });
 });
 

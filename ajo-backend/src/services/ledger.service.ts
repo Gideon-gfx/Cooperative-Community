@@ -1,7 +1,7 @@
 import { LedgerDirection, LedgerType } from '@prisma/client';
 import { prisma } from '../lib/prisma';
 import { HttpError } from '../lib/errors';
-import { naira, safeSms } from '../lib/notify';
+import { naira, safeSmsAndEmail } from '../lib/notify';
 import { round2 } from '../lib/money';
 import { audit } from '../lib/audit';
 
@@ -72,7 +72,7 @@ export async function attestFunds(
   });
   if (diff !== 0) {
     const admins = await prisma.user.findMany({ where: { role: 'ADMIN' } });
-    for (const a of admins) await safeSms(a.phoneNumber, `ÀJỌ: a collector's declared balance differs from the ledger by ${naira(Math.abs(diff), currency)}.`);
+    for (const a of admins) await safeSmsAndEmail(a.phoneNumber, a.email, 'ÀJỌ ledger balance alert', `ÀJỌ: a collector's declared balance differs from the ledger by ${naira(Math.abs(diff), currency)}.`);
   }
   const [entity, entityId] = entityOf(ref);
   await audit(collectorId, 'FUNDS_ATTESTED', entity, entityId, { declared: input.declaredAmount, ledger: heldByCollector });

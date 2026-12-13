@@ -5,7 +5,7 @@ import { prisma } from '../../lib/prisma';
 import { HttpError } from '../../lib/errors';
 import { audit } from '../../lib/audit';
 import { koboToNaira } from '../../lib/kobo';
-import { safeSms } from '../../lib/notify';
+import { safeSmsAndEmail } from '../../lib/notify';
 import * as paystack from '../../services/paystack.service';
 import { computeWaterfall } from './fee-engine';
 import { AdjustmentInput, CollectInput, CollectResult, deriveTotals, entryRef, FundsFilter, FundsProvider, pendingOutKobo, RefundInput, ReleaseInput, Totals } from './funds-provider';
@@ -100,7 +100,7 @@ export class PaystackEscrowProvider implements FundsProvider {
       if (f) (await import('../apprenticeship/contract.events')).emitContractChanged(f.contractId);
     }
     const payer = await prisma.user.findUnique({ where: { id: tx.payerUserId } });
-    await safeSms(payer?.phoneNumber, `ÀJỌ receipt ${entryRef(recorded.id)}: ₦${koboToNaira(tx.amountKobo)} received, of which ₦${wf.platformCommission.toFixed(2)} is the platform fee. Your money is held in escrow by the payment partner.`);
+    await safeSmsAndEmail(payer?.phoneNumber, payer?.email, 'ÀJỌ payment receipt', `ÀJỌ receipt ${entryRef(recorded.id)}: ₦${koboToNaira(tx.amountKobo)} received, of which ₦${wf.platformCommission.toFixed(2)} is the platform fee. Your money is held in escrow by the payment partner.`);
     return 'RECORDED';
   }
 
@@ -186,7 +186,7 @@ export class PaystackEscrowProvider implements FundsProvider {
       await prisma.fundsEntry.updateMany({ where: { id: entry.id, status: 'DECLARED' }, data: { status: 'CONFIRMED', facilitatorConfirmedAt: new Date() } });
       if (entry.type === 'REFUND' && entry.relatedEntryId) await this.reverseCommissionFor(entry.relatedEntryId);
       const to = await prisma.user.findUnique({ where: { id: tx.payeeUserId ?? '' } });
-      await safeSms(to?.phoneNumber, `ÀJỌ: ₦${koboToNaira(tx.amountKobo)} was sent to your bank account. Ref ${entryRef(entry.id)}.`);
+      await safeSmsAndEmail(to?.phoneNumber, to?.email, 'ÀJỌ bank transfer sent', `ÀJỌ: ₦${koboToNaira(tx.amountKobo)} was sent to your bank account. Ref ${entryRef(entry.id)}.`);
     } else {
       await prisma.fundsEntry.updateMany({ where: { id: entry.id, status: 'DECLARED' }, data: { status: 'REVERSED', disputeNote: reason?.slice(0, 300) } });
       await this.alertAdmins(`a ${entry.type.toLowerCase()} of ₦${koboToNaira(tx.amountKobo)} FAILED (${entryRef(entry.id)}): ${reason ?? 'unknown reason'}. The money is still in escrow.`, true);
@@ -222,6 +222,6 @@ export class PaystackEscrowProvider implements FundsProvider {
 
   private async alertAdmins(message: string, includeBoard = false) {
     const people = await prisma.user.findMany({ where: { role: { in: includeBoard ? ['ADMIN', 'BOARD_MEMBER'] : ['ADMIN'] } } });
-    for (const a of people) await safeSms(a.phoneNumber, `ÀJỌ alert: ${message}`);
+    for (const a of people) await safeSmsAndEmail(a.phoneNumber, a.email, 'ÀJỌ payment alert', `ÀJỌ alert: ${message}`);
   }
 }

@@ -1,6 +1,6 @@
 import cron from 'node-cron';
 import { prisma } from '../../lib/prisma';
-import { safeSms } from '../../lib/notify';
+import { safeSmsAndEmail } from '../../lib/notify';
 import { disbursementStatus } from '../../services/paystack.service';
 import { PaystackEscrowProvider } from './paystack-escrow.provider';
 import { evaluateDowngrade } from './custody.service';
@@ -47,7 +47,7 @@ export async function reconcileEscrow(now = new Date()) {
   const mismatches = paidNoEntry + entryNoTx;
   if (mismatches > 0) {
     const admins = await prisma.user.findMany({ where: { role: 'ADMIN' } });
-    for (const a of admins) await safeSms(a.phoneNumber, `ÀJỌ alert: escrow reconciliation found ${mismatches} difference(s) between Paystack and the ledger. Please review.`);
+    for (const a of admins) await safeSmsAndEmail(a.phoneNumber, a.email, 'ÀJỌ escrow reconciliation alert', `ÀJỌ alert: escrow reconciliation found ${mismatches} difference(s) between Paystack and the ledger. Please review.`);
   }
   return { recorded, settled, mismatches };
 }

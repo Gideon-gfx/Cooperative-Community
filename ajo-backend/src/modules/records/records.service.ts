@@ -7,7 +7,7 @@ import { audit } from '../../lib/audit';
 import { assertGroupMember } from '../../lib/access';
 import { koboToNaira } from '../../lib/kobo';
 import { t, type Lang } from '../../lib/i18n';
-import { safeSms } from '../../lib/notify';
+import { safeSmsAndEmail } from '../../lib/notify';
 import { assertCanImportRecords } from '../billing/billing.service';
 import { getOcrProvider } from './ocr.provider';
 import {
@@ -483,11 +483,12 @@ export async function commitBatch(user: Actor, batchId: string) {
 
   await audit(user.id, 'IMPORT_BATCH_COMMITTED', 'ImportBatch', batchId, result);
   // Ask people to confirm. Registered users get their own language.
-  const langs = await prisma.user.findMany({ where: { phoneNumber: { in: [...notify.keys()] } }, select: { phoneNumber: true, preferredLanguage: true } });
+  const langs = await prisma.user.findMany({ where: { phoneNumber: { in: [...notify.keys()] } }, select: { phoneNumber: true, preferredLanguage: true, email: true } });
   for (const n of notify.values()) {
-    const lang = (langs.find((l) => l.phoneNumber === n.phone)?.preferredLanguage as Lang | undefined) ?? 'EN';
+    const recipient = langs.find((l) => l.phoneNumber === n.phone);
+    const lang = (recipient?.preferredLanguage as Lang | undefined) ?? 'EN';
     const first = n.summaries.slice(0, 2).join(' and ') + (n.summaries.length > 2 ? ` and ${n.summaries.length - 2} more` : '');
-    await safeSms(n.phone, t(lang, 'records.verify', { group: n.group, summary: first }));
+    await safeSmsAndEmail(n.phone, recipient?.email, 'ÀJỌ imported history needs review', t(lang, 'records.verify', { group: n.group, summary: first }));
   }
   return { ...result, asked: notify.size };
 }
@@ -541,7 +542,7 @@ export async function verifyEntry(user: Actor, entryId: string, input: { confirm
   if (!input.confirm) {
     const group = await loadGroup(entry.groupId);
     const watchers = await prisma.user.findMany({ where: { OR: [{ id: group.adminId }, { role: 'BOARD_MEMBER' }] } });
-    for (const w of watchers) await safeSms(w.phoneNumber, `ÀJỌ: a member disputes an old record in "${group.name}" (₦${koboToNaira(entry.amountKobo)}): ${input.note!.trim().slice(0, 100)}. Please review it in the app.`);
+    for (const w of watchers) await safeSmsAndEmail(w.phoneNumber, w.email, 'ÀJỌ historical record dispute', `ÀJỌ: a member disputes an old record in "${group.name}" (₦${koboToNaira(entry.amountKobo)}): ${input.note!.trim().slice(0, 100)}. Please review it in the app.`);
   }
   return prisma.historicalLedgerEntry.findUniqueOrThrow({ where: { id: entryId } });
 }

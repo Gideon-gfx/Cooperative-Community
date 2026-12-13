@@ -5,7 +5,7 @@ import { HttpError } from '../../lib/errors';
 import { COUNTRIES, normalizePhone } from '../../lib/phone';
 import { audit } from '../../lib/audit';
 import { hashPin, randomPin } from '../../lib/security';
-import { safeSms } from '../../lib/notify';
+import { safeSms, safeSmsAndEmail } from '../../lib/notify';
 import { config } from '../../lib/config';
 import { assertGroupAdmin } from '../../lib/access';
 import { objectId } from '../../lib/validators';
@@ -47,7 +47,7 @@ agentRouter.post('/members', async (req, res) => {
     created = true;
     await sendActivation(phone, user.fullName, group.name, pin);
   } else {
-    await safeSms(phone, `You have been added to "${group.name}" on ÀJỌ.`);
+    await safeSmsAndEmail(phone, user.email, 'ÀJỌ group membership update', `You have been added to "${group.name}" on ÀJỌ.`);
   }
   await prisma.groupMember.upsert({ where: { groupId_userId: { groupId: group.id, userId: user.id } }, create: { groupId: group.id, userId: user.id }, update: {} });
   await audit(req.user!.id, created ? 'ASSISTED_ACCOUNT_CREATED' : 'MEMBER_ADDED', 'User', user.id, { groupId: group.id });

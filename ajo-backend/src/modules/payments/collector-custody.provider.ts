@@ -3,7 +3,7 @@ import { prisma } from '../../lib/prisma';
 import { HttpError } from '../../lib/errors';
 import { audit } from '../../lib/audit';
 import { koboToNaira } from '../../lib/kobo';
-import { safeSms } from '../../lib/notify';
+import { safeSmsAndEmail } from '../../lib/notify';
 import { accrueCustodyCommission } from '../billing/billing.service';
 import { commissionBpFor } from './platform-config';
 import { computeWaterfall } from './fee-engine';
@@ -39,7 +39,7 @@ export class CollectorCustodyProvider implements FundsProvider {
     });
     await audit(i.payerUserId, 'FUNDS_DECLARED', 'FundsEntry', entry.id, { amountKobo: i.amountKobo.toString(), purpose: i.purposeType });
     const facilitator = await prisma.user.findUnique({ where: { id: account.userId } });
-    await safeSms(facilitator?.phoneNumber, `ÀJỌ: a member says they paid ₦${koboToNaira(i.amountKobo)} to your account. Please confirm or dispute it in the app. Ref ${entryRef(entry.id)}.`);
+    await safeSmsAndEmail(facilitator?.phoneNumber, facilitator?.email, 'ÀJỌ payment needs confirmation', `ÀJỌ: a member says they paid ₦${koboToNaira(i.amountKobo)} to your account. Please confirm or dispute it in the app. Ref ${entryRef(entry.id)}.`);
     return { kind: 'DECLARED', entry };
   }
 
@@ -86,7 +86,7 @@ export class CollectorCustodyProvider implements FundsProvider {
       await prisma.commissionAccrual.updateMany({ where: { fundsEntryId: entry.relatedEntryId, status: { in: ['PENDING', 'EARNED'] } }, data: { status: 'REFUNDED', refundedAt: new Date() } });
     }
     const who = await prisma.user.findUnique({ where: { id: notify } });
-    await safeSms(who?.phoneNumber, `ÀJỌ receipt ${entryRef(entry.id)}: ₦${koboToNaira(entry.amountKobo)} was confirmed.${feeLine} Your money is paid directly to your group's collector. CC-ÀJỌ only records it and does not hold it.`);
+    await safeSmsAndEmail(who?.phoneNumber, who?.email, 'ÀJỌ payment receipt', `ÀJỌ receipt ${entryRef(entry.id)}: ₦${koboToNaira(entry.amountKobo)} was confirmed.${feeLine} Your money is paid directly to your group's collector. CC-ÀJỌ only records it and does not hold it.`);
     return prisma.fundsEntry.findUniqueOrThrow({ where: { id: entry.id } });
   }
 
@@ -100,10 +100,10 @@ export class CollectorCustodyProvider implements FundsProvider {
     if (done.count === 0) throw new HttpError(409, 'This entry was already handled');
     await audit(disputerId, 'FUNDS_DISPUTED', 'FundsEntry', entry.id, { note });
     const who = await prisma.user.findUnique({ where: { id: notify } });
-    await safeSms(who?.phoneNumber, `ÀJỌ: your payment ${entryRef(entry.id)} of ₦${koboToNaira(entry.amountKobo)} was disputed: ${note}. Please contact them.`);
+    await safeSmsAndEmail(who?.phoneNumber, who?.email, 'ÀJỌ payment disputed', `ÀJỌ: your payment ${entryRef(entry.id)} of ₦${koboToNaira(entry.amountKobo)} was disputed: ${note}. Please contact them.`);
     // Admins and the Trust Board hear about every dispute.
     const watchers = await prisma.user.findMany({ where: { role: { in: ['ADMIN', 'BOARD_MEMBER'] } } });
-    for (const w of watchers) await safeSms(w.phoneNumber, `ÀJỌ: a payment of ₦${koboToNaira(entry.amountKobo)} (${entryRef(entry.id)}) was disputed. Please review it.`);
+    for (const w of watchers) await safeSmsAndEmail(w.phoneNumber, w.email, 'ÀJỌ payment dispute alert', `ÀJỌ: a payment of ₦${koboToNaira(entry.amountKobo)} (${entryRef(entry.id)}) was disputed. Please review it.`);
     return prisma.fundsEntry.findUniqueOrThrow({ where: { id: entry.id } });
   }
 
@@ -125,7 +125,7 @@ export class CollectorCustodyProvider implements FundsProvider {
     });
     await audit(i.actorId, 'FUNDS_RELEASE_RECORDED', 'FundsEntry', entry.id, { amountKobo: i.amountKobo.toString() });
     const to = await prisma.user.findUnique({ where: { id: i.recipientUserId } });
-    await safeSms(to?.phoneNumber, `ÀJỌ: your collector says they paid you ₦${koboToNaira(i.amountKobo)}. Please confirm in the app that you received it. Ref ${entryRef(entry.id)}.`);
+    await safeSmsAndEmail(to?.phoneNumber, to?.email, 'ÀJỌ payout needs confirmation', `ÀJỌ: your collector says they paid you ₦${koboToNaira(i.amountKobo)}. Please confirm in the app that you received it. Ref ${entryRef(entry.id)}.`);
     return entry;
   }
 
@@ -145,7 +145,7 @@ export class CollectorCustodyProvider implements FundsProvider {
     });
     await audit(i.actorId, 'FUNDS_REFUND_RECORDED', 'FundsEntry', entry.id, { relatedEntryId: original.id });
     const to = await prisma.user.findUnique({ where: { id: original.payerUserId } });
-    await safeSms(to?.phoneNumber, `ÀJỌ: your collector says they refunded ₦${koboToNaira(original.amountKobo)}. Please confirm in the app that you received it. Ref ${entryRef(entry.id)}.`);
+    await safeSmsAndEmail(to?.phoneNumber, to?.email, 'ÀJỌ refund needs confirmation', `ÀJỌ: your collector says they refunded ₦${koboToNaira(original.amountKobo)}. Please confirm in the app that you received it. Ref ${entryRef(entry.id)}.`);
     return entry;
   }
 

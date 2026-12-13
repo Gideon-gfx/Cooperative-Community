@@ -9,7 +9,7 @@ import { assertGroupMember } from '../../lib/access';
 
 // MongoDB note: Prisma's `field: null` filter only matches a field that is stored as null, NOT one that was never
 // written. So every field we filter on with `null` (supersededAt, groupId) is written as an explicit null on create.
-import { safeSms } from '../../lib/notify';
+import { safeSms, safeSmsAndEmail } from '../../lib/notify';
 import { normalizePhone } from '../../lib/phone';
 import { saveFile } from '../../services/storage.service';
 import { CORRECT_ANSWERS, DRAFT_LINE, NEEDS_COMPREHENSION, SEED_DOCUMENTS, UI_STRINGS } from './consent.docs';
@@ -376,7 +376,7 @@ export async function signConsent(userId: string, input: SignInput, ctx: SignCon
     });
     receiptUrl = await saveFile(pdf, 'consent/receipts', 'pdf', `consent-${signature.id}`);
     await prisma.consentSignature.update({ where: { id: signature.id }, data: { receiptUrl } });
-    await safeSms(user.phoneNumber, `ÀJỌ: you signed "${TITLES[input.type]}". Your signed receipt: ${receiptUrl}`);
+    await safeSmsAndEmail(user.phoneNumber, user.email, 'ÀJỌ signed document receipt', `ÀJỌ: you signed "${TITLES[input.type]}". Your signed receipt: ${receiptUrl}`);
   } catch (e) {
     console.error('[consent] receipt failed', (e as Error).message);
   }
@@ -454,7 +454,7 @@ export async function enforceCustodyConsentAtCycleStart(groupId: string) {
     await prisma.groupMember.delete({ where: { id: m.id } });
     exited.push(m.userId);
     await audit(null, 'CUSTODY_MEMBER_EXITED', 'CommunityGroup', groupId, { userId: m.userId, reason: 'did not sign the custody disclosure' });
-    await safeSms(m.user.phoneNumber, `ÀJỌ: "${group.name}" now uses collector custody and you did not sign the disclosure, so you have left the group. Your confirmed contributions are handled under the group's rules. Contact your collector.`);
+    await safeSmsAndEmail(m.user.phoneNumber, m.user.email, 'ÀJỌ group membership update', `ÀJỌ: "${group.name}" now uses collector custody and you did not sign the disclosure, so you have left the group. Your confirmed contributions are handled under the group's rules. Contact your collector.`);
   }
   return exited;
 }

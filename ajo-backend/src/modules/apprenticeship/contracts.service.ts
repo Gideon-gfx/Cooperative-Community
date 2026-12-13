@@ -3,7 +3,7 @@ import { prisma } from '../../lib/prisma';
 import { HttpError } from '../../lib/errors';
 import { audit } from '../../lib/audit';
 import { koboToNaira, nairaToKobo } from '../../lib/kobo';
-import { safeSms } from '../../lib/notify';
+import { safeSmsAndEmail } from '../../lib/notify';
 import { normalizePhone } from '../../lib/phone';
 import { addMonthsUtc } from '../billing/billing.logic';
 import { createDues, shiftDues } from '../settlement/settlement.dues';
@@ -64,7 +64,8 @@ export async function decideMaster(actor: Actor, userId: string, approve: boolea
   if (approve) await prisma.user.updateMany({ where: { id: userId, role: 'MEMBER' }, data: { role: 'TRADE_MASTER' } });
   await audit(actor.id, approve ? 'MASTER_APPROVED' : 'MASTER_REJECTED', 'TradeMasterProfile', p.id, { userId, note: note ?? null });
   const u = await prisma.user.findUnique({ where: { id: userId } });
-  await safeSms(u?.phoneNumber, approve ? 'ÀJỌ: you are approved as a trade master. You can now start an apprenticeship agreement.' : `ÀJỌ: your trade master application was not approved: ${note}`);
+  const message = approve ? 'ÀJỌ: you are approved as a trade master. You can now start an apprenticeship agreement.' : `ÀJỌ: your trade master application was not approved: ${note}`;
+  await safeSmsAndEmail(u?.phoneNumber, u?.email, 'ÀJỌ trade master application update', message);
   return prisma.tradeMasterProfile.findUniqueOrThrow({ where: { userId } });
 }
 
@@ -200,13 +201,13 @@ async function namesOf(ids: (string | null)[]) {
 async function notifyParties(c: ApprenticeshipContract, message: string, except?: string) {
   const ids = [c.masterId, c.apprenticeId, c.guarantorId, c.guardianId].filter((x): x is string => !!x && x !== except);
   const users = await prisma.user.findMany({ where: { id: { in: ids } } });
-  for (const u of users) await safeSms(u.phoneNumber, message);
+  for (const u of users) await safeSmsAndEmail(u.phoneNumber, u.email, 'ÀJỌ apprenticeship update', message);
 }
 /** Tells the Trust Board of THIS community (or the platform-wide board if the group has none). */
 async function notifyBoard(message: string, groupId?: string | null) {
   const ids = await boardMemberIdsFor(groupId);
   const board = await prisma.user.findMany({ where: { id: { in: ids } } });
-  for (const b of board) await safeSms(b.phoneNumber, message);
+  for (const b of board) await safeSmsAndEmail(b.phoneNumber, b.email, 'ÀJỌ apprenticeship board update', message);
 }
 
 /** The master sends the finished draft to everyone to read and sign. */
@@ -322,7 +323,7 @@ export async function submitMilestone(user: Actor, milestoneId: string, input: {
   const done = await prisma.contractMilestone.updateMany({ where: { id: m.id, status: 'IN_PROGRESS' }, data: { status: 'SUBMITTED_FOR_REVIEW', evidenceUrl: input.evidenceUrl ?? null, submissionNote: input.note ?? null, submittedAt: new Date() } });
   if (done.count === 0) throw new HttpError(409, 'Already changed');
   const master = await prisma.user.findUnique({ where: { id: c.masterId } });
-  await safeSms(master?.phoneNumber, `ÀJỌ: your apprentice has submitted "${m.title}" for your review.`);
+  await safeSmsAndEmail(master?.phoneNumber, master?.email, 'ÀJỌ milestone ready for review', `ÀJỌ: your apprentice has submitted "${m.title}" for your review.`);
   return prisma.contractMilestone.findUniqueOrThrow({ where: { id: m.id } });
 }
 
@@ -339,7 +340,8 @@ export async function reviewMilestone(user: Actor, milestoneId: string, input: {
   if (input.approve && input.badgeSkill?.trim()) await prisma.earnedSkillBadge.create({ data: { contractId: c.id, milestoneId: m.id, apprenticeId: c.apprenticeId, skill: input.badgeSkill.trim(), awardedById: user.id } });
   await audit(user.id, input.approve ? 'MILESTONE_APPROVED' : 'MILESTONE_REJECTED', 'ContractMilestone', m.id, { note: input.note ?? null });
   const apprentice = await prisma.user.findUnique({ where: { id: c.apprenticeId } });
-  await safeSms(apprentice?.phoneNumber, input.approve ? `ÀJỌ: your master approved "${m.title}". Well done!` : `ÀJỌ: your master asked you to improve "${m.title}": ${input.note}`);
+  const message = input.approve ? `ÀJỌ: your master approved "${m.title}". Well done!` : `ÀJỌ: your master asked you to improve "${m.title}": ${input.note}`;
+  await safeSmsAndEmail(apprentice?.phoneNumber, apprentice?.email, 'ÀJỌ milestone update', message);
   if (input.approve) await refreshCompletion(c.id);
   emitContractChanged(c.id);
   return prisma.contractMilestone.findUniqueOrThrow({ where: { id: m.id } });

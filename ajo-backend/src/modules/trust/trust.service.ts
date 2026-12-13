@@ -3,7 +3,7 @@ import { prisma } from '../../lib/prisma';
 import { HttpError } from '../../lib/errors';
 import { audit } from '../../lib/audit';
 import { koboToNaira } from '../../lib/kobo';
-import { safeSms } from '../../lib/notify';
+import { safeSmsAndEmail } from '../../lib/notify';
 import { normalizePhone } from '../../lib/phone';
 import { contractEvents } from '../apprenticeship/contract.events';
 import { cleanRecord, completedCycles } from '../payments/custody.service';
@@ -215,7 +215,10 @@ export async function appealLog(user: Actor, conductLogId: string, reason: strin
   try {
     const a = await prisma.conductAppeal.create({ data: { conductLogId, contractId: c.id, appellantId: user.id, reason: reason.trim(), resolvedById: null, resolutionNote: null, resolvedAt: null } });
     await audit(user.id, 'CONDUCT_APPEALED', 'ConductAppeal', a.id, { conductLogId });
-    for (const id of await boardMemberIdsFor(c.communityGroupId)) { const u = await prisma.user.findUnique({ where: { id } }); await safeSms(u?.phoneNumber, 'ÀJỌ: someone has appealed a conduct rating. It needs the Trust Board to look at it.'); }
+    for (const id of await boardMemberIdsFor(c.communityGroupId)) {
+      const u = await prisma.user.findUnique({ where: { id } });
+      await safeSmsAndEmail(u?.phoneNumber, u?.email, 'ÀJỌ conduct appeal', 'ÀJỌ: someone has appealed a conduct rating. It needs the Trust Board to look at it.');
+    }
     return a;
   } catch (e) {
     if ((e as { code?: string }).code === 'P2002') throw new HttpError(409, 'This rating has already been appealed');
@@ -238,7 +241,10 @@ export async function resolveAppeal(user: Actor, appealId: string, input: { upho
   await audit(user.id, input.uphold ? 'APPEAL_UPHELD' : 'APPEAL_DISMISSED', 'ConductAppeal', appealId, { note: input.note });
   await recomputeForContract(c.id);
   const who = await prisma.user.findUnique({ where: { id: a.appellantId } });
-  await safeSms(who?.phoneNumber, input.uphold ? 'ÀJỌ: the Trust Board upheld your appeal. That rating no longer counts.' : `ÀJỌ: the Trust Board reviewed your appeal and the rating stands. ${input.note.trim().slice(0, 100)}`);
+  const message = input.uphold
+    ? 'ÀJỌ: the Trust Board upheld your appeal. That rating no longer counts.'
+    : `ÀJỌ: the Trust Board reviewed your appeal and the rating stands. ${input.note.trim().slice(0, 100)}`;
+  await safeSmsAndEmail(who?.phoneNumber, who?.email, 'ÀJỌ conduct appeal decision', message);
   return prisma.conductAppeal.findUniqueOrThrow({ where: { id: appealId } });
 }
 

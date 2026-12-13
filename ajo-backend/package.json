@@ -13,6 +13,8 @@
     "dev:all": "node scripts/dev-all.js",
     "seed:facilitator": "ts-node --transpile-only scripts/seed-facilitator.ts",
     "seed:demo": "ts-node --transpile-only scripts/seed-demo.ts",
+    "promote:admin": "ts-node --transpile-only scripts/promote-admin.ts",
+    "test:smtp": "node scripts/test-smtp.js",
     "backfill:funds-mode": "ts-node --transpile-only scripts/backfill-funds-mode.ts"
   },
   "keywords": [],

@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { prisma } from '../lib/prisma';
+import { safeEmail } from '../lib/notify';
 
 const EXPO_PUSH_URL = 'https://exp.host/--/api/v2/push/send';
 const MAX_MESSAGES_PER_REQUEST = 100;
@@ -16,8 +17,15 @@ export interface PushMessage {
   data: Record<string, string>;
 }
 
-/** Push delivery is best effort: provider errors must not undo a completed payment or payout. */
+/** Push and email delivery are best effort: notification errors must not undo a completed state change. */
 export async function safePush(userId: string, message: PushMessage): Promise<void> {
+  try {
+    const user = await prisma.user.findUnique({ where: { id: userId }, select: { email: true } });
+    if (user?.email) await safeEmail(user.email, message.title, message.body);
+  } catch (error) {
+    console.error('[push] email notification lookup failed:', error instanceof Error ? error.message : error);
+  }
+
   try {
     const devices = await prisma.pushToken.findMany({ where: { userId }, select: { token: true } });
     const tokens = devices.map((device) => device.token);
