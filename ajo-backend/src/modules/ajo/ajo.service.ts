@@ -357,7 +357,7 @@ export async function verifyContribution(verifier: { id: string; role: string },
 
   for (const p of pending) {
     const verifiedAt = new Date();
-    await prisma.contributionPayment.update({ where: { id: p.id }, data: { status: 'VERIFIED', verifiedById: verifier.id, verifiedAt, paidAt: verifiedAt } });
+    await prisma.contributionPayment.update({ where: { id: p.id }, data: { status: 'VERIFIED', verifiedById: verifier.id, verifiedAt } });
     await addEntry({ ajoPoolId: c.ajoPoolId }, 'IN', 'CONTRIBUTION', p.amount, verifier.id, `${c.contributor.fullName} · ${p.method.toLowerCase()}`, p.id);
   }
   await audit(verifier.id, 'PAYMENTS_VERIFIED', 'AjoContribution', c.id, { count: pending.length });
