@@ -4,7 +4,7 @@
   "main": "dist/server.js",
   "scripts": {
     "dev": "ts-node-dev --respawn --transpile-only src/server.ts",
-    "build": "prisma generate && tsc && npm --prefix ../ajo-web ci --include=dev && npm --prefix ../ajo-web run build && npm --prefix ../ajo-mobile ci && npm --prefix ../ajo-mobile run build:web",
+    "build": "prisma generate && tsc && npm --prefix ../ajo-web install --include=dev && npm --prefix ../ajo-web run build && npm --prefix ../ajo-mobile install && npm --prefix ../ajo-mobile run build:web",
     "start": "node dist/server.js",
     "migrate": "prisma db push",
     "test": "jest --testPathIgnorePatterns=\\.int\\.test",
