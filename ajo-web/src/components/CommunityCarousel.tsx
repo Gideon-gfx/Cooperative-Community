@@ -23,7 +23,7 @@ const slides = [
     title: 'Show up for one another, as a community.',
     description: 'Keep support for a person, event or shared need connected to a visible group record.',
     href: '#feature-community-support',
-    image: '/images/community/community.jpg',
+    image: '/images/community/community.jpg?v=2',
     imageAlt: 'Friends standing together outdoors',
   },
   {
@@ -31,7 +31,7 @@ const slides = [
     title: 'Build skills with clear expectations.',
     description: 'Put an apprenticeship plan in writing and follow the people, terms and milestones together.',
     href: '#feature-apprenticeship',
-    image: '/images/community/apprenticeship.jpg',
+    image: '/images/community/apprenticeship.jpg?v=2',
     imageAlt: 'A small group collaborating around laptops',
   },
 ];
