@@ -15,7 +15,15 @@ export default function SiteFooter({ homePath = '' }: { homePath?: string }) {
           <Link className="transition hover:text-gold" to="/terms-of-use">Terms of Use</Link>
           <Link className="transition hover:text-gold" to="/delete-account">Delete Account</Link>
         </nav>
-        <span>Community savings and buying, made clearer.</span>
+        <div className="flex flex-col items-center gap-1 text-center sm:items-end sm:text-right">
+          <span>A product of Bikkurim Foods Limited</span>
+          <span className="text-xs text-cream/60">
+            Contact:{' '}
+            <a href="tel:+2348167332867" className="transition hover:text-gold">
+              +234 816 733 2867
+            </a>
+          </span>
+        </div>
       </div>
     </footer>
   );

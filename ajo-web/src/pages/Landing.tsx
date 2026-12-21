@@ -3,9 +3,11 @@ import {
   BookOpenCheck,
   Check,
   CircleHelp,
+  ExternalLink,
   FileCheck2,
   HandCoins,
   HeartHandshake,
+  MapPin,
   ReceiptText,
   ShieldCheck,
   ShoppingBasket,
@@ -15,6 +17,7 @@ import SiteHeader from '../components/SiteHeader';
 import SiteFooter from '../components/SiteFooter';
 import CommunityCarousel from '../components/CommunityCarousel';
 import ScrollReveal from '../components/ScrollReveal';
+import bikkurimLogo from '../assets/bikkurim-logo.jpg';
 
 const appStoreUrl = 'https://apps.apple.com/search?term=Ajo%20Community';
 const playStoreUrl = 'https://play.google.com/store/search?q=Ajo%20Community&c=apps';
@@ -491,6 +494,91 @@ export default function Landing() {
         </ScrollReveal>
         </section>
         <CommunityCarousel />
+
+        {/* Bikkurim Foods parent company section */}
+        <section className="border-t border-[#E8D5C0] bg-cream px-5 py-16 sm:px-8 sm:py-20 lg:px-12">
+          <ScrollReveal>
+            <div className="mx-auto max-w-7xl overflow-hidden rounded-[2rem] border border-[#E8D5C0] bg-card shadow-[0_18px_50px_-28px_rgba(42,23,18,0.22)]">
+              <div className="grid items-center gap-8 p-6 sm:p-10 lg:grid-cols-[260px_1fr]">
+                {/* Logo card */}
+                <div className="flex flex-col items-center justify-center rounded-2xl border border-[#E8D5C0] bg-accent-light/60 p-6 text-center">
+                  <img
+                    src={bikkurimLogo}
+                    alt="Bikkurim Foods Limited logo"
+                    className="h-44 w-44 rounded-xl object-contain"
+                  />
+                  <span className="mt-3 inline-flex items-center gap-1.5 rounded-full bg-cocoa-night px-3 py-1 text-[11px] font-bold tracking-wide text-gold">
+                    <MapPin size={12} aria-hidden="true" /> Badagry, Lagos, Nigeria
+                  </span>
+                </div>
+
+                {/* Company details */}
+                <div>
+                  <div className="inline-flex items-center gap-2 rounded-full bg-primary-light px-3.5 py-1 text-xs font-extrabold uppercase tracking-wider text-primary">
+                    Parent Company · Food Processing &amp; Culinary Enterprise
+                  </div>
+                  <h2 className="mt-3 text-2xl font-extrabold tracking-tight text-cocoa sm:text-3xl">
+                    CC-ÀJỌ is a product of Bikkurim Foods Limited
+                  </h2>
+                  <p className="mt-3 text-sm leading-relaxed text-cocoa-muted sm:text-base">
+                    Rooted in Badagry&apos;s coastline, <strong className="text-cocoa">Bikkurim Foods Limited</strong> is a
+                    manufacturing factory, bakery, and culinary enterprise processing, baking, and
+                    supplying affordable, high-quality Nigerian staples across Lagos and beyond.
+                    CC-ÀJỌ extends that same community-first standard into cooperative savings,
+                    factory-direct food buying, and transparent group records.
+                  </p>
+
+                  <div className="mt-6 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                    <div className="rounded-xl border border-[#E8D5C0] bg-cream p-3.5">
+                      <p className="text-xs font-extrabold text-primary">Sea-Processed Fish</p>
+                      <p className="mt-1 text-xs text-cocoa-muted">
+                        Smoked &amp; dried daily off the Badagry coast.
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#E8D5C0] bg-cream p-3.5">
+                      <p className="text-xs font-extrabold text-primary">Garri &amp; Flours</p>
+                      <p className="mt-1 text-xs text-cocoa-muted">
+                        Cassava, yam &amp; plantain by-products graded to order.
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#E8D5C0] bg-cream p-3.5">
+                      <p className="text-xs font-extrabold text-primary">Bread &amp; Pastries</p>
+                      <p className="mt-1 text-xs text-cocoa-muted">
+                        Cakes, breads &amp; pastries baked fresh on-site.
+                      </p>
+                    </div>
+                    <div className="rounded-xl border border-[#E8D5C0] bg-cream p-3.5">
+                      <p className="text-xs font-extrabold text-primary">Small Chops &amp; Treats</p>
+                      <p className="mt-1 text-xs text-cocoa-muted">
+                        Party platters, smoothies &amp; frozen treats.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-6 flex flex-wrap items-center gap-4">
+                    <a
+                      href="https://bikkurim-foods.vercel.app/"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex min-h-tap items-center gap-2 rounded-full bg-cocoa-night px-5 py-2.5 text-sm font-bold text-cream transition hover:bg-cocoa"
+                    >
+                      Visit Bikkurim Foods <ExternalLink size={16} aria-hidden="true" />
+                    </a>
+                    <span className="text-xs font-semibold text-cocoa-muted">
+                      Email:{' '}
+                      <a
+                        href="mailto:bikkurimfoods@gmail.com"
+                        className="text-primary underline-offset-2 hover:underline"
+                      >
+                        bikkurimfoods@gmail.com
+                      </a>
+                    </span>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </ScrollReveal>
+        </section>
       </main>
 
       <SiteFooter />
